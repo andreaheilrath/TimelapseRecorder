@@ -1,0 +1,11 @@
+# The five buttons as keys a, s, d, q, e (spec section 3). No Esc and no
+# reboot key: the desktop opens only from a real keyboard (E7).
+[all]
+dtoverlay=gpio-key,gpio=2,keycode=30,label=a
+dtoverlay=gpio-key,gpio=3,keycode=31,label=s
+dtoverlay=gpio-key,gpio=4,keycode=32,label=d
+dtoverlay=gpio-key,gpio=17,keycode=16,label=q
+dtoverlay=gpio-key,gpio=@NEXT_GPIO@,keycode=18,label=e
+# The battery clock (DS3231) on GPIO 23 and 24: the usual I2C pins 2 and 3
+# belong to buttons. Without the clock attached the line does nothing.
+dtoverlay=i2c-rtc-gpio,ds3231,i2c_gpio_sda=23,i2c_gpio_scl=24

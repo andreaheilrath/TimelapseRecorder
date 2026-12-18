@@ -1,0 +1,49 @@
+# Rendered by zm install from deploy/zeitmaschine-web.service.
+[Unit]
+Description=Zeitmaschine web interface
+# No ordering after the network: it listens on 0.0.0.0 ([web] in
+# config.toml), which needs no address yet, and a phone that joins later
+# reaches it all the same.
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+# vcgencmd get_throttled (the status page's power warning) opens
+# /dev/vcio, which belongs to video. The camera never: only the recorder
+# opens it.
+SupplementaryGroups=video
+WorkingDirectory=@HOME@
+# Port 80 ([web] port) without root, and the system clock: the first
+# phone in a boot sets it and the battery clock, as in hotspot mode there
+# is no network time (L9, docs/web-contract.md "System clock").
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_TIME
+# zm update checks GET http://127.0.0.1/api/health: zm assumes [web] port
+# 80, and with another port every zm update rolls back.
+ExecStart=@VENV@/bin/python -m zeitmaschine web --data-dir @DATA_DIR@
+# /run/zeitmaschine-web, only the user's: the request to join a new WLAN,
+# with its password, for zeitmaschine-wlan join (E8).
+RuntimeDirectory=zeitmaschine-web
+RuntimeDirectoryMode=0700
+Restart=always
+# 2 s, growing to 30 s while it keeps failing: an error in config.toml
+# (exit 78) retries every 30 s, and the web interface comes back on its
+# own within that once the file is fixed.
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=30
+# argparse's usage error: code from before the web service (a zm rollback
+# past it) has no web subcommand, and restarting cannot help.
+RestartPreventExitStatus=2
+# P1, P5: the player and the recorder come first. The web service yields
+# CPU and disk to them and cannot take the player's memory. Nice=10 surely
+# takes effect; IOWeight needs the bfq scheduler, MemoryMax the memory
+# cgroup controller (docs/pi-checklist.md).
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryMax=200M
+
+[Install]
+# In both modes: the phone is the operator's remote at the festival and
+# while the desktop runs (E7).
+WantedBy=multi-user.target

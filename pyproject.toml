@@ -1,0 +1,59 @@
+[tool.poetry]
+name = "zeitmaschine"
+version = "0.1.0"
+description = "Timelapse player and recorder for the Zeitmaschine installation"
+authors = ["Tobias Fessler"]
+packages = [{ include = "zeitmaschine", from = "src" }]
+
+[tool.poetry.dependencies]
+python = ">=3.12"
+numpy = "^2.5.5"
+simplejpeg = "^1.10.1"
+pygame-ce = "^2.5.8"
+opencv-python-headless = "^5.1.0.95"
+segno = "^1.6.6"
+fastapi = "^0.165.1"
+uvicorn = "^0.55.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^9.2.0"
+hypothesis = "^6.170.27"
+black = "^26.10.1"
+isort = "^9.0.2"
+pylint = "^4.1.5"
+pre-commit = "^4.7.0"
+httpx2 = "^2.17.1"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.black]
+line-length = 80
+target-version = ["py312"]
+
+[tool.isort]
+profile = "black"
+line_length = 80
+known_first_party = ["zeitmaschine"]
+
+[tool.pylint.main]
+py-version = "3.12"
+# pygame's modules are C extensions; let pylint import them to see members.
+extension-pkg-allow-list = ["pygame"]
+
+[tool.pylint.typecheck]
+# OpenCV loads its members at import time, out of pylint's sight.
+generated-members = ["cv2.*"]
+
+[tool.pylint.format]
+max-line-length = 80
+
+[tool.pylint.basic]
+# Test names state the rule they prove; a docstring would repeat it.
+no-docstring-rgx = "^(_|test_)"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'not slow'"
+markers = ["slow: long runs and large Hypothesis budgets (./tool.sh test-slow)"]

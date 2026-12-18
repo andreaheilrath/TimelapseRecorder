@@ -1,0 +1,21 @@
+# Rendered by zm install from deploy/zeitmaschine-wlan-boot.service.
+# Once per boot, in client mode: no known network joined, the hotspot for
+# this boot only (zeitmaschine-wlan boot, spec E8). Root's, not the
+# player's: the polkit rule does not name it.
+[Unit]
+Description=Zeitmaschine: hotspot at boot if no known WLAN (E8)
+After=NetworkManager.service wpa_supplicant.service
+
+[Service]
+# Not oneshot: the targets, and the player with them, would wait up to a
+# minute for its end. Started is enough.
+Type=exec
+# Active after its end: an isolate to the desktop and back would start it
+# again (multi-user.target wants it). It also stops at once if it ran.
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/zeitmaschine-wlan boot
+# Its longest path is some 60 s of waiting and 15 s for the hotspot.
+RuntimeMaxSec=180
+
+[Install]
+WantedBy=multi-user.target

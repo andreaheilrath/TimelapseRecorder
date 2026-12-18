@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="de" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- interactive-widget: Chrome on Android shrinks the page for the
+         keyboard; iOS ignores it (see src/shared/keyboard.ts). -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#0c0b0a" />
+    <!-- Icons and manifest from public/; icon.svg is the source. Home screen
+         as a web app without Safari's bars: iOS 26 does that by itself, the
+         apple-* tags ask older iOS for it. black-translucent puts the page
+         under the status bar, which viewport-fit=cover and the safe-area
+         paddings in Layout.tsx already expect. -->
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.png" type="image/png" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Zeitmaschine" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <title>Zeitmaschine</title>
+    <script type="module" crossorigin src="/assets/index-DuO_IPSZ.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-TX02Jtpb.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

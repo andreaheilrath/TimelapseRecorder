@@ -1,0 +1,11 @@
+# Rendered by zm install from deploy/zeitmaschine-festival.service.
+# The watcher and the desktop entry start it (spec E7); the polkit rule
+# allows exactly that.
+[Unit]
+Description=Zeitmaschine: back to the player until the next boot (E7)
+IgnoreOnIsolate=yes
+
+[Service]
+Type=oneshot
+# Stops the desktop and the watcher, starts the player.
+ExecStart=/usr/bin/systemctl --no-block isolate zeitmaschine.target

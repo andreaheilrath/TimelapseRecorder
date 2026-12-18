@@ -1,0 +1,2294 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Zeitmaschine",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/status": {
+      "get": {
+        "summary": "Get Status",
+        "description": "The latest status the poller read; 503 before its first good read.",
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "summary": "Events",
+        "description": "Named events `status` (a Status) and `scenes` (a list of scenes).\n\nThe payloads are those of `GET /api/status` and the scene list.",
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recording": {
+      "post": {
+        "summary": "Start Recording",
+        "description": "Start a new live scene; the one recording so far ends (L1, L11).",
+        "operationId": "start_recording",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change Interval",
+        "description": "Change the live scene's capture interval; 409 if none is live.",
+        "operationId": "change_interval",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntervalChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recording/stop": {
+      "post": {
+        "summary": "Stop Recording",
+        "description": "End the live scene, with the fields sent; 409 if none is live.\n\nAlso 409, with nothing written, if body.scene is given and another\nscene is recording. The ended scene becomes the first one in the list\n(L11).",
+        "operationId": "stop_recording",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Ending"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recording/pause": {
+      "post": {
+        "summary": "Pause Recording",
+        "description": "Pause the live scene (L10); 409 if none is live.",
+        "operationId": "pause_recording",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/recording/resume": {
+      "post": {
+        "summary": "Resume Recording",
+        "description": "Resume the paused live scene (L10); 409 if none is live.",
+        "operationId": "resume_recording",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes": {
+      "get": {
+        "summary": "List Scenes",
+        "description": "Every scene, hidden ones included, live scene first (L1).",
+        "operationId": "list_scenes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SceneSummary"
+                  },
+                  "type": "array",
+                  "title": "Response List Scenes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/order": {
+      "put": {
+        "summary": "Order Scenes",
+        "description": "Number the scenes in this order; 409 if the list has changed since.",
+        "operationId": "order_scenes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SceneOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}": {
+      "patch": {
+        "summary": "Change Scene",
+        "description": "Rename, describe, hide, show or time a scene; 404 for an unknown id.",
+        "operationId": "change_scene",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SceneChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Scene",
+        "description": "Move a scene into the trash; its id there, for an undo.\n\n404 for an unknown id, 409 for the live scene: the recorder writes\ninto it.",
+        "operationId": "delete_scene",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashedId"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scenes/{scene_id}/frames/{index}/thumb": {
+      "get": {
+        "summary": "Get Thumb",
+        "description": "Frame index (its index column) turned clockwise by turn degrees and\nscaled to at least w px wide, as JPEG.",
+        "operationId": "get_thumb",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Index"
+            }
+          },
+          {
+            "name": "w",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ThumbWidth"
+            }
+          },
+          {
+            "name": "turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Turn",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/jpeg": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trash": {
+      "get": {
+        "summary": "List Trash",
+        "description": "The scenes in the trash and the space they take.",
+        "operationId": "list_trash",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trash"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Empty Trash",
+        "description": "Remove these scenes from the trash for good; answers those removed.\n\nIds no longer in the trash are skipped. Only those confirmed: a scene\ndeleted meanwhile on another phone stays.",
+        "operationId": "empty_trash",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrashIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashIds"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trash/{trash_id}/restore": {
+      "post": {
+        "summary": "Restore Scene",
+        "description": "Put a scene back among the scenes; its id there. 404 if it is not\nin the trash.",
+        "operationId": "restore_scene",
+        "parameters": [
+          {
+            "name": "trash_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Trash Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashedId"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trash/{trash_id}": {
+      "delete": {
+        "summary": "Purge Scene",
+        "description": "Remove a scene from the trash for good; 404 if it is not there.\n\nAnswers once its files are gone: a big scene takes a while.",
+        "operationId": "purge_scene",
+        "parameters": [
+          {
+            "name": "trash_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Trash Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trash/{trash_id}/frames/{index}/thumb": {
+      "get": {
+        "summary": "Get Trash Thumb",
+        "description": "A trashed scene's newest frame, as `GET /api/scenes/{id}/frames/\n{index}/thumb` gives a scene's; only that frame.",
+        "operationId": "get_trash_thumb",
+        "parameters": [
+          {
+            "name": "trash_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Trash Id"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Index"
+            }
+          },
+          {
+            "name": "w",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ThumbWidth"
+            }
+          },
+          {
+            "name": "turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Turn",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/jpeg": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/camera/preview": {
+      "post": {
+        "summary": "Request Preview",
+        "description": "Ask the recorder for previews for the next 10 s; returns the latest.",
+        "operationId": "request_preview",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/camera/preview.jpg": {
+      "get": {
+        "summary": "Get Preview Image",
+        "description": "The latest preview picture turned clockwise by turn degrees; 404\nbefore the first.",
+        "operationId": "get_preview_image",
+        "parameters": [
+          {
+            "name": "turn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Turn",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/jpeg": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system": {
+      "get": {
+        "summary": "Get System",
+        "description": "Version, host name, .local name, addresses, the WLAN mode, the\nbuttons' pins and the firmware's under-voltage and throttling flags.",
+        "operationId": "get_system",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/shutdown": {
+      "post": {
+        "summary": "Shutdown",
+        "description": "Power the machine off once the answer is sent.",
+        "operationId": "shutdown",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/reboot": {
+      "post": {
+        "summary": "Reboot",
+        "description": "Restart the machine once the answer is sent.",
+        "operationId": "reboot",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/wlan/networks": {
+      "get": {
+        "summary": "List Wlan Networks",
+        "description": "The WLANs NetworkManager saw last, each name once.",
+        "operationId": "list_wlan_networks",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WlanNetworks"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/wlan/join": {
+      "post": {
+        "summary": "Join Wlan",
+        "description": "Switch to a new WLAN (E8). The answer comes before the hotspot goes\ndown; joined, the Pi stays in client mode, else the hotspot is back\nwithin about a minute and /api/system says why.",
+        "operationId": "join_wlan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WlanJoinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "409": {
+            "description": "Der Wechsel in ein WLAN läuft schon."
+          },
+          "503": {
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/clock": {
+      "post": {
+        "summary": "Set Clock",
+        "description": "Set the Pi's clock to the phone's, only while it is not confirmed\nin this boot by network time or a phone, and the phone's time is\nplausible (L9). The battery clock, if any, is set with it.",
+        "operationId": "set_clock",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneTime"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockAnswer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/player": {
+      "get": {
+        "summary": "Get Player",
+        "description": "The current settings; the defaults without any stored.",
+        "operationId": "get_player",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Player"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Set Player",
+        "description": "Store new settings; returns them as stored.",
+        "operationId": "set_player",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Player"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Player"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Reset Player",
+        "description": "Back to the defaults, but screen and camera stay turned as they\nare; returns the settings now.",
+        "operationId": "reset_player",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Player"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "Get Health",
+        "description": "Answers while the service runs.",
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ButtonPin": {
+        "properties": {
+          "button": {
+            "type": "string",
+            "enum": [
+              "back",
+              "play",
+              "forward",
+              "prev",
+              "next"
+            ],
+            "title": "Button"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol",
+            "description": "As on the display, e.g. ◀◀"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "German name, e.g. Zurück"
+          },
+          "gpio": {
+            "type": "integer",
+            "title": "Gpio",
+            "description": "BCM GPIO number"
+          },
+          "keycode": {
+            "type": "integer",
+            "title": "Keycode",
+            "description": "Linux key code the overlay sends"
+          },
+          "in_config": {
+            "type": "boolean",
+            "title": "In Config",
+            "description": "True: read from config.txt on this machine; false: no line found there, gpio is the default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "button",
+          "symbol",
+          "name",
+          "gpio",
+          "keycode",
+          "in_config"
+        ],
+        "title": "ButtonPin",
+        "description": "One arcade button and the GPIO it is wired to."
+      },
+      "ClockAnswer": {
+        "properties": {
+          "set": {
+            "type": "boolean",
+            "title": "Set",
+            "description": "Whether the system clock was set"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "already_confirmed",
+                  "implausible",
+                  "not_supported",
+                  "failed",
+                  "not_confirmed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why not: already_confirmed (in this boot, by network time or a phone), implausible (the phone's time before 2026-01-01 UTC), not_supported (no boot id: not a Pi), failed (the system refused). With set true, not_confirmed: the clock was set, but its confirmation not saved; the next request sets it again. Null when set and confirmed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "set",
+          "reason"
+        ],
+        "title": "ClockAnswer",
+        "description": "Whether the Pi took the phone's time, and why not."
+      },
+      "DiskStatus": {
+        "properties": {
+          "free_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Mb",
+            "description": "Free MiB; null if unreadable"
+          },
+          "min_free_mb": {
+            "type": "integer",
+            "title": "Min Free Mb",
+            "description": "The recorder stops capturing below this"
+          },
+          "forecast_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Days",
+            "description": "Days of recording left at the live scene's rate; null without a live scene, with fewer than 2 frames or with empty frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "free_mb",
+          "min_free_mb",
+          "forecast_days"
+        ],
+        "title": "DiskStatus",
+        "description": "Free space on the data file system and how long it lasts."
+      },
+      "Ending": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
+          }
+        },
+        "type": "object",
+        "title": "Ending",
+        "description": "How the ended scene is kept; a field left out stays as it is.\n\nChecked as a scene edit is. title and hidden have no usable default:\nnull is refused like any bad value, while leaving the field out keeps\nit. scene: the id of the scene the phone means to end; if another\none is recording by now, the stop is refused with 409."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "Health",
+        "description": "The service answers."
+      },
+      "IntervalChange": {
+        "properties": {
+          "interval_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Interval S"
+          }
+        },
+        "type": "object",
+        "required": [
+          "interval_s"
+        ],
+        "title": "IntervalChange",
+        "description": "A new capture interval for the live scene."
+      },
+      "NewRecording": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "interval_s": {
+            "type": "number",
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Interval S"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "interval_s"
+        ],
+        "title": "NewRecording",
+        "description": "A scene to record from now on; title and description stored trimmed."
+      },
+      "Overlay": {
+        "properties": {
+          "title": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "The scene's title, at the top"
+          },
+          "symbol": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "Play, pause and ride symbol"
+          },
+          "progress_bar": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "Progress bar at the bottom"
+          },
+          "day": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "Day of the recording, `Tag 03`"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "Hour of the time, `14 h`"
+          },
+          "minutes": {
+            "$ref": "#/components/schemas/Visibility",
+            "description": "Minutes of the time, `14:32`"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "symbol",
+          "progress_bar",
+          "day",
+          "hours",
+          "minutes"
+        ],
+        "title": "Overlay",
+        "description": "When each element of the overlay shows: always, on a press or never.\n\nminutes never show more than hours; a higher minutes is stored and\nanswered as hours."
+      },
+      "PhoneTime": {
+        "properties": {
+          "unix_ms": {
+            "type": "integer",
+            "exclusiveMaximum": 7258118400000.0,
+            "minimum": 0.0,
+            "title": "Unix Ms",
+            "description": "Milliseconds since 1970-01-01 UTC (Date.now())"
+          }
+        },
+        "type": "object",
+        "required": [
+          "unix_ms"
+        ],
+        "title": "PhoneTime",
+        "description": "The phone's clock as the page read it."
+      },
+      "Player": {
+        "properties": {
+          "preview_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview S",
+            "description": "Seconds the title card shows before a scene plays; 0 starts it at once, null holds it until a time button is pressed (in attract mode it shows for the default)"
+          },
+          "overlay": {
+            "$ref": "#/components/schemas/Overlay"
+          },
+          "service_ring": {
+            "type": "boolean",
+            "title": "Service Ring",
+            "description": "Whether holding both scene buttons shows a ring until the service mode opens; off, nothing shows until it opens, so visitors watching do not learn the way in"
+          },
+          "rotation": {
+            "type": "integer",
+            "enum": [
+              0,
+              90,
+              180,
+              270
+            ],
+            "title": "Rotation",
+            "description": "Clockwise degrees the picture is turned onto the screen, for a screen mounted turned"
+          },
+          "frame_rotation": {
+            "type": "integer",
+            "enum": [
+              0,
+              90,
+              180,
+              270
+            ],
+            "title": "Frame Rotation",
+            "description": "Clockwise degrees the camera's frames are turned upright, for a camera mounted turned; the player, the camera preview and the thumbnails turn them alike"
+          }
+        },
+        "type": "object",
+        "required": [
+          "preview_s",
+          "overlay",
+          "service_ring",
+          "rotation",
+          "frame_rotation"
+        ],
+        "title": "Player",
+        "description": "What the player shows: title card, overlay and service ring; how\nit turns the screen and the camera's frames."
+      },
+      "PlayerStatus": {
+        "properties": {
+          "heartbeat_age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeat Age S",
+            "description": "Seconds since the player's last heartbeat (every 5 s); null without a readable heartbeat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "heartbeat_age_s"
+        ],
+        "title": "PlayerStatus",
+        "description": "Whether the player runs, from its heartbeat file."
+      },
+      "Preview": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "preview.jpg exists"
+          },
+          "age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age S",
+            "description": "Seconds since preview.jpg was written; null without one"
+          },
+          "recorder_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recorder State",
+            "description": "As in the status; null without a readable status file"
+          },
+          "reporting": {
+            "type": "boolean",
+            "title": "Reporting",
+            "description": "The recorder rewrote its status file within 180 s"
+          },
+          "preview_active": {
+            "type": "boolean",
+            "title": "Preview Active",
+            "description": "The recorder has taken up the request and makes previews; false until it next looks, up to about 5 s"
+          },
+          "preview_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Index",
+            "description": "Counts the preview pictures; changes with each new one"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "age_s",
+          "recorder_state",
+          "reporting",
+          "preview_active",
+          "preview_index"
+        ],
+        "title": "Preview",
+        "description": "The preview picture and whether the recorder makes new ones."
+      },
+      "RecorderStatus": {
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State",
+            "description": "recording, paused, no_live_scene, disk_low, disk_error, camera_error, write_error, error or stopped; null without a readable status file or before the recorder's first step. A recorder newer than this may report other values"
+          },
+          "reporting": {
+            "type": "boolean",
+            "title": "Reporting",
+            "description": "The status file is readable and was rewritten within the last 180 s; false means the recorder hangs or does not run"
+          },
+          "live_scene_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Scene Id"
+          },
+          "live_scene_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Scene Title"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused",
+            "description": "The live scene is paused (L10), from its scene.toml, so also while the recorder does not run; false without one"
+          },
+          "interval_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval S",
+            "description": "The live scene's capture interval, bounded to 1 s … 1 day"
+          },
+          "last_capture_age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Capture Age S",
+            "description": "Seconds since the last stored frame"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "The latest problem, kept after it is resolved"
+          },
+          "last_error_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error At"
+          },
+          "camera_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Camera Width"
+          },
+          "camera_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Camera Height"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "reporting",
+          "live_scene_id",
+          "live_scene_title",
+          "paused",
+          "interval_s",
+          "last_capture_age_s",
+          "last_error",
+          "last_error_at",
+          "camera_width",
+          "camera_height"
+        ],
+        "title": "RecorderStatus",
+        "description": "What the recorder does, from recorder-status.json and the scenes."
+      },
+      "Recording": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "Recording",
+        "description": "The scene a request started, stopped or changed."
+      },
+      "SceneChange": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden"
+          },
+          "tempo": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tempo"
+          }
+        },
+        "type": "object",
+        "title": "SceneChange",
+        "description": "What a request changes; a field left out stays as it is.\n\ntitle and hidden have no usable default: null is refused like any bad\nvalue, while leaving the field out keeps it."
+      },
+      "SceneOrder": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "SceneOrder",
+        "description": "Every scene of the list, hidden ones included, in the new order."
+      },
+      "SceneSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The folder name (slug)"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order",
+            "description": "Position set by the last reordering; the live scene comes first whatever it says (L1)"
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live"
+          },
+          "live_fresh": {
+            "type": "boolean",
+            "title": "Live Fresh",
+            "description": "The live scene's newest frame is recent (L6)"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "Left out of the player's show (S11)"
+          },
+          "tempo": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tempo",
+            "description": "How fast the player shows it (Z1): every tempo-th frame, 30 pictures a second; null for the player's default"
+          },
+          "frame_count": {
+            "type": "integer",
+            "title": "Frame Count"
+          },
+          "real_duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Real Duration S",
+            "description": "Recorded time from first to last frame; null without time stamps"
+          },
+          "first_wall": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Wall"
+          },
+          "first_wall_confirmed": {
+            "type": "boolean",
+            "title": "First Wall Confirmed",
+            "description": "first_wall was taken on a confirmed clock"
+          },
+          "last_wall": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Wall"
+          },
+          "last_wall_confirmed": {
+            "type": "boolean",
+            "title": "Last Wall Confirmed"
+          },
+          "thumb_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumb Index",
+            "description": "The index column of the frame to show as the thumbnail (the newest); null without frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "order",
+          "live",
+          "live_fresh",
+          "hidden",
+          "tempo",
+          "frame_count",
+          "real_duration_s",
+          "first_wall",
+          "first_wall_confirmed",
+          "last_wall",
+          "last_wall_confirmed",
+          "thumb_index"
+        ],
+        "title": "SceneSummary",
+        "description": "A scene as the scene list shows it; also the `scenes` event."
+      },
+      "Status": {
+        "properties": {
+          "recorder": {
+            "$ref": "#/components/schemas/RecorderStatus"
+          },
+          "disk": {
+            "$ref": "#/components/schemas/DiskStatus"
+          },
+          "system": {
+            "$ref": "#/components/schemas/SystemStatus"
+          },
+          "player": {
+            "$ref": "#/components/schemas/PlayerStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recorder",
+          "disk",
+          "system",
+          "player"
+        ],
+        "title": "Status",
+        "description": "Everything the status page shows; also the `status` event."
+      },
+      "SystemInfo": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Package version and git commit"
+          },
+          "host_name": {
+            "type": "string",
+            "title": "Host Name"
+          },
+          "local_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Name",
+            "description": "The name to open the interface by, the same in hotspot and client mode: the host name's first label and .local; null without a usable host name"
+          },
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Addresses",
+            "description": "IPv4 and IPv6 addresses for a phone's browser, for when the .local name does not resolve; without loopback and link-local"
+          },
+          "buttons": {
+            "items": {
+              "$ref": "#/components/schemas/ButtonPin"
+            },
+            "type": "array",
+            "title": "Buttons",
+            "description": "The five arcade buttons in machine order, with the GPIO config.txt names for each"
+          },
+          "config_txt": {
+            "type": "string",
+            "enum": [
+              "read",
+              "missing",
+              "unreadable"
+            ],
+            "title": "Config Txt",
+            "description": "Whether /boot/firmware/config.txt was read, is missing, or exists but could not be read"
+          },
+          "wlan": {
+            "$ref": "#/components/schemas/WlanInfo"
+          },
+          "throttled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Throttled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Pi firmware's under-voltage and throttling flags, now and since boot; null where vcgencmd is missing or unreadable (not a Pi)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "host_name",
+          "local_name",
+          "addresses",
+          "buttons",
+          "config_txt",
+          "wlan",
+          "throttled"
+        ],
+        "title": "SystemInfo",
+        "description": "How to find the machine on the network, what runs on it, and how\nits buttons are wired."
+      },
+      "SystemStatus": {
+        "properties": {
+          "cpu_temperature_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Temperature C"
+          },
+          "throttled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Throttled"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "uptime_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime S"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Package version and git commit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cpu_temperature_c",
+          "throttled",
+          "uptime_s",
+          "version"
+        ],
+        "title": "SystemStatus",
+        "description": "Health of the machine; a probe that fails gives null."
+      },
+      "Throttled": {
+        "properties": {
+          "under_voltage": {
+            "type": "boolean",
+            "title": "Under Voltage"
+          },
+          "freq_capped": {
+            "type": "boolean",
+            "title": "Freq Capped"
+          },
+          "throttled": {
+            "type": "boolean",
+            "title": "Throttled"
+          },
+          "soft_temp_limit": {
+            "type": "boolean",
+            "title": "Soft Temp Limit"
+          },
+          "under_voltage_occurred": {
+            "type": "boolean",
+            "title": "Under Voltage Occurred"
+          },
+          "freq_capped_occurred": {
+            "type": "boolean",
+            "title": "Freq Capped Occurred"
+          },
+          "throttled_occurred": {
+            "type": "boolean",
+            "title": "Throttled Occurred"
+          },
+          "soft_temp_limit_occurred": {
+            "type": "boolean",
+            "title": "Soft Temp Limit Occurred"
+          }
+        },
+        "type": "object",
+        "required": [
+          "under_voltage",
+          "freq_capped",
+          "throttled",
+          "soft_temp_limit",
+          "under_voltage_occurred",
+          "freq_capped_occurred",
+          "throttled_occurred",
+          "soft_temp_limit_occurred"
+        ],
+        "title": "Throttled",
+        "description": "The Pi's `vcgencmd get_throttled` flags: now, and since boot."
+      },
+      "ThumbWidth": {
+        "type": "integer",
+        "enum": [
+          160,
+          320,
+          640
+        ],
+        "title": "ThumbWidth",
+        "description": "Thumbnail widths; the image is at least this wide."
+      },
+      "Trash": {
+        "properties": {
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/TrashedSceneSummary"
+            },
+            "type": "array",
+            "title": "Scenes"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes",
+            "description": "Bytes all of them take on disk"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenes",
+          "size_bytes"
+        ],
+        "title": "Trash",
+        "description": "The trash, the scene deleted last first."
+      },
+      "TrashIds": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "TrashIds",
+        "description": "The trashed scenes the person confirmed to remove."
+      },
+      "TrashedId": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "TrashedId",
+        "description": "Where a scene went: its id in the trash, or as a scene again."
+      },
+      "TrashedSceneSummary": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Its folder name in the trash: the id it had as a scene, with -2, -3, … if the trash held that one already"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "The id if scene.toml is unreadable"
+          },
+          "readable": {
+            "type": "boolean",
+            "title": "Readable",
+            "description": "scene.toml could be read"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "Hidden again once restored (S11)"
+          },
+          "frame_count": {
+            "type": "integer",
+            "title": "Frame Count"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes",
+            "description": "What purging it frees on disk"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Deleted At"
+          },
+          "first_wall": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Wall"
+          },
+          "thumb_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thumb Index",
+            "description": "The index of its newest frame, for the thumbnail; null without frames"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "readable",
+          "hidden",
+          "frame_count",
+          "size_bytes",
+          "deleted_at",
+          "first_wall",
+          "thumb_index"
+        ],
+        "title": "TrashedSceneSummary",
+        "description": "A scene in the trash as the trash list shows it."
+      },
+      "Turn": {
+        "type": "integer",
+        "enum": [
+          0,
+          90,
+          180,
+          270
+        ],
+        "title": "Turn",
+        "description": "Clockwise degrees to turn a camera picture by: the player's\nframe_rotation, so the phone shows it as the player does."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "Visibility": {
+        "type": "string",
+        "enum": [
+          "always",
+          "on_press",
+          "never"
+        ],
+        "title": "Visibility",
+        "description": "When an overlay element shows."
+      },
+      "WlanInfo": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "hotspot",
+              "client",
+              "unknown"
+            ],
+            "title": "Mode",
+            "description": "unknown when NetworkManager cannot be asked"
+          },
+          "ssid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ssid",
+            "description": "The hotspot's name or the network joined; null for none"
+          },
+          "automatic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "no_network",
+                  "not_connected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automatic",
+            "description": "Set while a hotspot runs that came up by itself at boot, the stored mode being client: no known network in range (no_network), or one in range but not joined within 60 s (not_connected). For this boot only; null otherwise"
+          },
+          "join": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WlanJoin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last join of a new WLAN this boot; null for none"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "ssid",
+          "automatic",
+          "join"
+        ],
+        "title": "WlanInfo",
+        "description": "The WLAN mode now (E8); the hotspot password only the service mode\nshows."
+      },
+      "WlanJoin": {
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "title": "Ssid",
+            "description": "The network asked for"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "joining",
+              "connected",
+              "failed"
+            ],
+            "title": "State",
+            "description": "joining while the Pi tries it, the hotspot down; failed: not joined, the hotspot is back"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "wrong_password",
+                  "not_found",
+                  "timeout",
+                  "invalid",
+                  "failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why it failed; null unless it did"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ssid",
+          "state",
+          "reason"
+        ],
+        "title": "WlanJoin",
+        "description": "The last join of a new WLAN from this page, this boot (E8)."
+      },
+      "WlanJoinRequest": {
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "title": "Ssid"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ssid",
+          "password"
+        ],
+        "title": "WlanJoinRequest",
+        "description": "A new WLAN to join: its name and password, empty for an open one.\nThe password is never sent back, logged or kept by the web service."
+      },
+      "WlanNetwork": {
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "title": "Ssid"
+          },
+          "signal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signal",
+            "description": "In percent; null if unknown"
+          },
+          "secure": {
+            "type": "boolean",
+            "title": "Secure",
+            "description": "Whether it asks for a password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ssid",
+          "signal",
+          "secure"
+        ],
+        "title": "WlanNetwork",
+        "description": "A WLAN in range at the last scan."
+      },
+      "WlanNetworks": {
+        "properties": {
+          "networks": {
+            "items": {
+              "$ref": "#/components/schemas/WlanNetwork"
+            },
+            "type": "array",
+            "title": "Networks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "networks"
+        ],
+        "title": "WlanNetworks",
+        "description": "The WLANs of the last scan, strongest first. While the hotspot runs\nthe Pi hardly scans: the list may be empty or old, and the name can\nalways be typed."
+      }
+    }
+  }
+}

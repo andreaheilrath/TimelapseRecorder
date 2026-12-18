@@ -1,0 +1,90 @@
+/* source(".") scans only src/, so class names in the lock file or the
+   schema never reach the CSS and every build sees the same files. */
+@import "tailwindcss" source(".");
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Bundled from assets/fonts (OFL): the browser loads nothing from another host. */
+@font-face {
+  font-family: "Poppins";
+  src: url("./assets/fonts/Poppins-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
+@theme inline {
+  --font-sans: "Poppins", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Poppins", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Poppins", ui-sans-serif, system-ui, sans-serif;
+  --color-ok: var(--ok);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* The connection dot while it waits: a slow breath, not a blink. */
+@theme {
+  --animate-breathe: breathe 2.4s ease-in-out infinite;
+  @keyframes breathe {
+    50% {
+      opacity: 0.35;
+    }
+  }
+}
+
+/* Only a dark theme, in the display's colours: OFF_WHITE and AMBER. */
+:root {
+  color-scheme: dark;
+  --background: rgb(12 11 10);
+  --foreground: rgb(237 232 223);
+  --card: rgb(24 22 20);
+  --card-foreground: rgb(237 232 223);
+  --popover: rgb(24 22 20);
+  --popover-foreground: rgb(237 232 223);
+  --primary: rgb(255 176 0);
+  --primary-foreground: rgb(12 11 10);
+  --secondary: rgb(40 37 34);
+  --secondary-foreground: rgb(237 232 223);
+  --muted: rgb(40 37 34);
+  --muted-foreground: rgb(237 232 223 / 62%);
+  --accent: rgb(40 37 34);
+  --accent-foreground: rgb(237 232 223);
+  --destructive: rgb(255 107 92);
+  --ok: rgb(126 207 135);
+  --border: rgb(237 232 223 / 12%);
+  --input: rgb(237 232 223 / 15%);
+  --ring: rgb(255 176 0 / 60%);
+  --radius: 0.625rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}

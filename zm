@@ -1,0 +1,1333 @@
+#!/usr/bin/env bash
+# zm: set up, update and run the Zeitmaschine on a Raspberry Pi.
+# Usage: ./zm <command> [--dry-run] [args...]; ./zm help lists the commands.
+#
+# Run it as the installation's user; it calls sudo where root is needed.
+# Under sudo, the user who called sudo (SUDO_USER) is the installation's
+# user. --dry-run prints the commands that would change something instead
+# of running them, and changes nothing.
+#
+# ZM_ROOT prefixes the system paths (/etc, /boot/firmware, /proc, /usr);
+# only the tests set it. Written for bash 3.2 as well (the Mac runs the
+# tests): no empty arrays, no associative arrays.
+set -euo pipefail
+# Bash 5.2 would put the matched text for "&" in ${var//pattern/text}.
+shopt -u patsub_replacement 2>/dev/null || true
+
+# The GPIO pin of the NEXT button.
+NEXT_GPIO=18
+
+# ZM_REPO: root's copy of zm in the update unit names the checkout so.
+REPO=${ZM_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
+ROOT=${ZM_ROOT:-}
+LOCK=$REPO/requirements.lock
+# HEAD before the last zm update, the commit it reached and the venv
+# before it, for zm rollback. Inside .git, so the working tree stays clean.
+PREVIOUS=$REPO/.git/zm-previous-head
+# In a venv zm built whole; one that lacks it was cut short.
+COMPLETE=.zm-complete
+CONFIG_TXT=$ROOT/boot/firmware/config.txt
+MEMINFO=$ROOT/proc/meminfo
+AUTOSTART=$ROOT/etc/xdg/autostart/timelapse.desktop
+UNIT_DIR=$ROOT/etc/systemd/system
+POLKIT_RULE=$ROOT/etc/polkit-1/rules.d/50-zeitmaschine.rules
+# Read when /dev/rtc0 appears, so at the reboot that config.txt needs too.
+UDEV_RULE=$ROOT/etc/udev/rules.d/60-zeitmaschine.rules
+WATCHDOG_CONF=$ROOT/etc/systemd/system.conf.d/zeitmaschine-watchdog.conf
+# Runs as root in the WLAN units: root's own copy, not the user's checkout.
+WLAN_HELPER=$ROOT/usr/local/sbin/zeitmaschine-wlan
+# Root's own copy of zm for the update unit, which the player starts.
+UPDATE_HELPER=$ROOT/usr/local/sbin/zeitmaschine-update
+# The hotspot's NetworkManager profile; pi/network.py knows it by this too.
+HOTSPOT_UUID=9c5aa21e-ac8e-4bfb-9294-cdab87a7563e
+BLOCK_BEGIN="# BEGIN zeitmaschine (written by zm, do not edit)"
+BLOCK_END="# END zeitmaschine"
+DISABLED="# disabled by zm: "
+FESTIVAL=zeitmaschine.target
+DESKTOP=graphical.target
+PLAYER=zeitmaschine-player.service
+RECORDER=zeitmaschine-recorder.service
+WATCHER=zeitmaschine-watcher.service
+WEB=zeitmaschine-web.service
+WLAN_UNIT=zeitmaschine-wlan@.service
+# Client mode at boot without a known network: the hotspot for this boot.
+WLAN_BOOT=zeitmaschine-wlan-boot.service
+# The web interface's join of a new WLAN (deploy/zeitmaschine-wlan join).
+WLAN_JOIN=zeitmaschine-wlan-join.service
+# There while that hotspot runs, with the reason (deploy/zeitmaschine-wlan).
+WLAN_FALLBACK=$ROOT/run/zeitmaschine/wlan-auto
+# Publishes <host name>.local over mDNS, the link the screens show, in
+# client and hotspot mode. Raspberry Pi OS has it; multi-user.target, which
+# the festival target requires, wants it.
+AVAHI=avahi-daemon.service
+# The service mode's "Update": zm update from UPDATE_HELPER, as root.
+UPDATE_UNIT=zeitmaschine-update.service
+UNITS="$FESTIVAL $PLAYER $RECORDER $WATCHER $WEB zeitmaschine-desktop.service
+    zeitmaschine-festival.service $WLAN_UNIT $WLAN_BOOT $WLAN_JOIN
+    $UPDATE_UNIT"
+# What zm update follows: origin's main, fetched by name into its
+# remote-tracking ref, so the checkout needs no upstream (one pushed to
+# from a Mac has none) nor a fetch refspec.
+MAIN=main
+ORIGIN_MAIN=refs/remotes/origin/$MAIN
+# git fetch gives up on a connection that stalls instead of hanging the
+# update unit, which has no time limit.
+GIT_FETCH_OPTIONS="-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30"
+# The player rewrites its heartbeat every 5 s (HEARTBEAT_FILE in
+# core/scenes/format.py).
+HEARTBEAT_NAME=player-heartbeat.json
+# zm update's state for the service screen (UPDATE_STATUS_FILE in
+# core/scenes/format.py, read by player/service.py).
+UPDATE_STATUS_NAME=update-status.json
+# This boot's id, in the update status: the Pi has no clock that survives
+# a power cut, so ages across a reboot mean nothing.
+BOOT_ID=$ROOT/proc/sys/kernel/random/boot_id
+UPTIME=$ROOT/proc/uptime
+# zm update and rollback hold it (flock) while they run.
+ZM_LOCK=$REPO/.git/zm.lock
+HEALTH_TIMEOUT_S=30
+# Under half the 5 s between heartbeats.
+HEALTH_POLL_S=2
+# The web service's own address: an IP literal as Host passes its guard,
+# and a GET needs no X-Zeitmaschine header (web/app.py). Port 80, as
+# docs/web-contract.md fixes it: zm assumes [web] port in config.toml is
+# 80. Set to another port, the check never gets an answer and every zm
+# update rolls back.
+WEB_HEALTH_URL=http://127.0.0.1/api/health
+# GET URL with TIMEOUT_S: exit 0 if the web service answers {"ok": true},
+# else a one-line reason. Python, as preflight makes sure the Pi has it.
+# No proxy: one from the environment must not answer for the Pi.
+WEB_HEALTH_PY='
+import json, sys, urllib.request
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(sys.argv[1], timeout=float(sys.argv[2])) as answer:
+        ok = json.load(answer).get("ok") is True
+except Exception as error:  # every way it can fail is a reason
+    sys.exit(f"{type(error).__name__}: {error}")
+sys.exit(0 if ok else "the answer has no \"ok\": true")
+'
+
+DRY_RUN=0
+NO_SYSTEMD=0
+# Set by put when it wrote a file.
+WROTE=0
+
+usage() {
+    cat <<'EOF'
+usage: zm <command> [--dry-run] [args...]
+
+  install [--no-systemd]   set up this Pi (Raspberry Pi OS 64-bit Trixie)
+  update                   to origin's main, reinstall, restart; back on a
+                           failed check
+  rollback                 back to the commit before the last update
+  status                   services, last capture, free disk, version
+  logs [journalctl args]   the services' logs
+  mode festival|desktop    what the Pi starts into from now on
+  wlan hotspot|client      the WLAN mode from now on, also after a reboot
+  wlan status              WLAN mode, network name, address
+  wlan new-password        a new hotspot password; phones must join again
+  bench [args]             measure P1 and P2 (stops the player meanwhile)
+  scene ...                create or list scenes
+  migrate                  bring the data folder to the current format
+  import-legacy [PATH]     import the old installation's projects
+
+--dry-run prints what would change instead of changing it.
+EOF
+}
+
+die() {
+    echo "zm: $*" >&2
+    exit 1
+}
+
+warn() {
+    echo "zm: warning: $*" >&2
+}
+
+# Who and where: the installation's user, not root, not an assumed "pi".
+set_user() {
+    ZM_UID=$(id -u)
+    if ((ZM_UID == 0)); then
+        if [[ -z ${SUDO_USER:-} || $SUDO_USER == root ]]; then
+            die "run zm as the Zeitmaschine's user; it calls sudo itself"
+        fi
+        ZM_USER=$SUDO_USER
+        ZM_HOME=$(getent passwd "$ZM_USER" | cut -d: -f6)
+    else
+        ZM_USER=${USER:-$(id -un)}
+        ZM_HOME=$HOME
+    fi
+    DATA_DIR=$ZM_HOME/zeitmaschine-data
+    HEARTBEAT=$DATA_DIR/$HEARTBEAT_NAME
+    UPDATE_STATUS=$DATA_DIR/$UPDATE_STATUS_NAME
+    # One venv per requirements.lock, named by its hash; the units run
+    # the one current points at.
+    VENVS=$ZM_HOME/.local/share/zeitmaschine/venvs
+    VENV=$VENVS/current
+    PY=$VENV/bin/python
+}
+
+as_root() {
+    if ((ZM_UID == 0)); then "$@"; else sudo "$@"; fi
+}
+
+as_user() {
+    if ((ZM_UID == 0)); then sudo -H -u "$ZM_USER" "$@"; else "$@"; fi
+}
+
+# Run a command, or with --dry-run only print it.
+run() {
+    if ((DRY_RUN)); then
+        printf '+'
+        printf ' %q' "$@"
+        printf '\n'
+    else
+        "$@"
+    fi
+}
+
+run_root() {
+    if ((ZM_UID == 0)); then run "$@"; else run sudo "$@"; fi
+}
+
+run_user() {
+    if ((ZM_UID == 0)); then run sudo -H -u "$ZM_USER" "$@"; else run "$@"; fi
+}
+
+git_query() {
+    as_user git -C "$REPO" "$@"
+}
+
+# The template deploy/$1 with this installation's values filled in.
+render() {
+    local text
+    text=$(<"$REPO/deploy/$1")
+    text=${text//@USER@/$ZM_USER}
+    text=${text//@HOME@/$ZM_HOME}
+    text=${text//@REPO@/$REPO}
+    text=${text//@VENV@/$VENV}
+    text=${text//@DATA_DIR@/$DATA_DIR}
+    text=${text//@NEXT_GPIO@/$NEXT_GPIO}
+    text=${text//@HOTSPOT_UUID@/$HOTSPOT_UUID}
+    printf '%s\n' "$text"
+}
+
+# write_file root|user FILE CONTENT [MODE]: replace FILE by CONTENT through
+# a temporary file and a rename, so a power cut leaves the old or the new.
+# MODE is set before the rename: FILE never has another one.
+write_file() {
+    local as=$1 file=$2 content=$3 mode=${4:-}
+    if ((DRY_RUN)); then
+        echo "+ write $file"
+        return 0
+    fi
+    echo "zm: writing $file"
+    if [[ ! -d $(dirname "$file") ]]; then
+        "as_$as" mkdir -p "$(dirname "$file")"
+    fi
+    printf '%s\n' "$content" | "as_$as" tee "$file.zm-new" >/dev/null
+    if [[ -n $mode ]]; then
+        "as_$as" chmod "$mode" "$file.zm-new"
+    fi
+    "as_$as" mv "$file.zm-new" "$file"
+}
+
+# put root|user TEMPLATE FILE [MODE]: FILE as the rendered TEMPLATE with
+# MODE, unless it is that already; sets WROTE when it writes.
+put() {
+    local content
+    content=$(render "$2")
+    if [[ -f $3 && $(<"$3") == "$content" ]]; then
+        # Right content, wrong mode (an older install, a hand edit): only
+        # the mode. find -perm MODE matches the exact bits, GNU and BSD.
+        if [[ -n ${4:-} && -z $(find "$3" -perm "$4") ]]; then
+            "run_$1" chmod "$4" "$3"
+        fi
+        return 0
+    fi
+    WROTE=1
+    write_file "$1" "$3" "$content" "${4:-}"
+}
+
+# copy root|user SOURCE FILE MODE: FILE as a copy of SOURCE, not rendered,
+# with MODE, unless it is that already; sets WROTE when it writes.
+copy() {
+    local content
+    content=$(<"$2")
+    if [[ -f $3 && $(<"$3") == "$content" ]]; then
+        if [[ -z $(find "$3" -perm "$4") ]]; then
+            "run_$1" chmod "$4" "$3"
+        fi
+        return 0
+    fi
+    WROTE=1
+    write_file "$1" "$3" "$content" "$4"
+}
+
+# --- install -----------------------------------------------------------
+
+cmd_install() {
+    (($# == 0)) || die "zm install takes no arguments"
+    preflight
+    install_packages
+    install_venv
+    join_groups
+    edit_config_txt
+    disable_old_autostart
+    make_data_dir
+    install_system_files
+    if ((!DRY_RUN)); then
+        echo "zm: installed. Restart the Pi to start the Zeitmaschine:" \
+            "sudo reboot"
+    fi
+}
+
+# Before any change: only a 64-bit Trixie has the Python and the wheels.
+preflight() {
+    local arch userland version major minor os_release key value radio
+    local os_id="" os_version="" os_name="an unknown system"
+    arch=$(uname -m)
+    userland=$(dpkg --print-architecture 2>/dev/null || echo unknown)
+    version=$(python3 --version 2>/dev/null || echo "Python none")
+    version=${version#Python }
+    IFS=. read -r major minor _ <<<"$version"
+    os_release=$ROOT/etc/os-release
+    [[ -f $os_release ]] || os_release=$ROOT/usr/lib/os-release
+    if [[ -f $os_release ]]; then
+        while IFS='=' read -r key value; do
+            value=${value#\"}
+            value=${value%\"}
+            case $key in
+                ID) os_id=$value ;;
+                VERSION_ID) os_version=$value ;;
+                PRETTY_NAME) os_name=$value ;;
+            esac
+        done <"$os_release"
+    fi
+    local found="$os_name, $arch kernel, $userland packages, Python $version"
+    # A 32-bit system on a Pi 4 may run a 64-bit kernel: dpkg tells.
+    if [[ $arch != aarch64 || $userland != arm64 ]] ||
+        [[ ! $major =~ ^[0-9]+$ || ! $minor =~ ^[0-9]+$ ]] ||
+        ((major < 3 || (major == 3 && minor < 12))) ||
+        [[ $os_id != debian || $os_version != 13 ]]; then
+        die "found $found; zm needs a fresh Raspberry Pi OS 64-bit Trixie" \
+            "(Debian 13, aarch64, Python 3.12 or newer). Bookworm's" \
+            "Python 3.11 or a 32-bit (armhf) system is the usual reason." \
+            "Nothing was changed."
+    fi
+    [[ -f $CONFIG_TXT ]] ||
+        die "no $CONFIG_TXT: is this Raspberry Pi OS? Nothing was changed."
+    check_block
+    # The WLAN modes (E8) are NetworkManager profiles, Trixie's default;
+    # better to stop here than to find the hotspot missing at a festival.
+    # A container (--no-systemd) has no NetworkManager running.
+    if ((!NO_SYSTEMD)) &&
+        ! systemctl is-active --quiet NetworkManager.service; then
+        die "NetworkManager is not running; zm needs it for the WLAN" \
+            "modes (E8), as Raspberry Pi OS Trixie has it. Nothing was" \
+            "changed."
+    fi
+    # Raspberry Pi OS keeps the WLAN off until a WLAN country is set
+    # (Raspberry Pi documentation, Configuration, Wireless connection).
+    # nmcli translates its words; nmcli(1), ENVIRONMENT: LC_ALL=C in
+    # scripts. An SSH session may bring a German LANG along.
+    if ((!NO_SYSTEMD)); then
+        radio=$(LC_ALL=C nmcli -t radio wifi 2>/dev/null) ||
+            die "could not ask NetworkManager about the WLAN radio" \
+                "(nmcli radio wifi). Nothing was changed."
+        [[ $radio == enabled ]] ||
+            die "the WLAN is off; the hotspot (E8) needs it. Set the WLAN" \
+                "country (sudo raspi-config: Localisation Options, WLAN" \
+                "Country), then: nmcli radio wifi on. Nothing was changed."
+    fi
+    echo "zm: preflight ok: $found"
+    preflight_warnings
+}
+
+# Worth knowing, never a reason to stop.
+preflight_warnings() {
+    local zone cache_mb mem_kb="" key value
+    zone=$(timedatectl show -p Timezone --value 2>/dev/null || echo unknown)
+    if [[ $zone != Europe/Berlin ]]; then
+        warn "the time zone is $zone, not Europe/Berlin; the screen shows" \
+            "times in it (sudo timedatectl set-timezone Europe/Berlin)"
+    fi
+    cache_mb=$(config_cache_mb)
+    if [[ -f $MEMINFO ]]; then
+        while read -r key value _; do
+            if [[ $key == MemTotal: ]]; then mem_kb=$value; fi
+        done <"$MEMINFO"
+    fi
+    if [[ -n $mem_kb ]] && ((cache_mb * 1024 * 4 > mem_kb)); then
+        warn "[loader] cache_mb = $cache_mb is more than a quarter of the" \
+            "RAM ($((mem_kb / 1024)) MB); lower it in" \
+            "$DATA_DIR/config.toml if the Pi runs short of memory"
+    fi
+}
+
+# [loader] cache_mb of the data dir's config.toml, else the default 512.
+config_cache_mb() {
+    local file=$DATA_DIR/config.toml line section="" value=512
+    local header='^[[:space:]]*\[[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*\]'
+    local entry='^[[:space:]]*cache_mb[[:space:]]*=[[:space:]]*([0-9_]+)[[:space:]]*$'
+    if [[ -f $file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            line=${line%%#*}
+            if [[ $line =~ $header ]]; then
+                section=${BASH_REMATCH[1]}
+            elif [[ $section == loader && $line =~ $entry ]]; then
+                value=$((10#${BASH_REMATCH[1]//_/}))
+            fi
+        done <"$file"
+    fi
+    echo "$value"
+}
+
+install_packages() {
+    local package missing=""
+    # NetworkManager's hotspot (shared mode) runs dnsmasq; avahi-daemon
+    # publishes the .local name.
+    for package in python3-venv python3-evdev git dnsmasq-base \
+        avahi-daemon; do
+        # shellcheck disable=SC2016 # a dpkg-query format, not bash
+        if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" \
+            2>/dev/null) != installed ]]; then
+            missing+=" $package"
+        fi
+    done
+    if [[ -z $missing ]]; then
+        return 0
+    fi
+    run_root apt-get update
+    # shellcheck disable=SC2086 # one word per package
+    run_root apt-get install -y $missing
+}
+
+install_venv() {
+    local venv
+    venv=$(venv_of <"$LOCK")
+    build_venv "$venv" || die "pip could not install $LOCK"
+    switch_venv "$venv"
+}
+
+# The venv directory for the requirements.lock on stdin.
+venv_of() {
+    local sum
+    sum=$(sha256sum)
+    echo "$VENVS/${sum:0:16}"
+}
+
+# build_venv DIR [LOCK]: DIR as a new venv with LOCK, by default
+# requirements.lock, unless it is complete already. It sees Debian's
+# python3-evdev; everything else comes pinned and hashed from the lock.
+# A failed pip leaves no DIR, and
+# current as it was. Callers test its status, which turns off set -e
+# inside: hence the &&.
+build_venv() {
+    local dir=$1 lock=${2:-$LOCK}
+    if [[ -f $dir/$COMPLETE ]]; then
+        return 0
+    fi
+    # Editable: update and rollback are git checkouts, so the venv always
+    # runs the checked-out code.
+    run_user rm -rf "$dir" &&
+        run_user mkdir -p "$VENVS" &&
+        run_user python3 -m venv --system-site-packages "$dir" &&
+        run_user "$dir/bin/python" -m pip install --require-hashes \
+            -r "$lock" &&
+        run_user "$dir/bin/python" -m pip install --no-deps --editable \
+            "$REPO" &&
+        run_user touch "$dir/$COMPLETE" && return 0
+    run_user rm -rf "$dir"
+    return 1
+}
+
+# switch_venv DIR: current points at DIR, switched by one rename (mv -T,
+# GNU coreutils; the tests stub mv). Keeps DIR and the venv before it,
+# for rollback, and deletes the others.
+switch_venv() {
+    local dir=$1 before venv
+    before=$(readlink "$VENV" || true)
+    if [[ $before == "$dir" ]]; then
+        return 0
+    fi
+    run_user ln -sfn "$dir" "$VENV.zm-new" &&
+        run_user mv -T "$VENV.zm-new" "$VENV" || return
+    for venv in "$VENVS"/*; do
+        if [[ ! -L $venv && $venv != "$dir" && $venv != "$before" ]]; then
+            run_user rm -rf "$venv"
+        fi
+    done
+}
+
+# Display (KMSDRM), GPU and buttons; takes effect at the next login or boot.
+join_groups() {
+    local group groups missing=""
+    groups=" $(id -nG "$ZM_USER") "
+    for group in video render input; do
+        if [[ $groups != *" $group "* ]]; then
+            missing+=${missing:+,}$group
+        fi
+    done
+    if [[ -n $missing ]]; then
+        run_root usermod -aG "$missing" "$ZM_USER"
+    fi
+}
+
+is_gpio_key_line() {
+    # config.txt spells it dtoverlay=gpio-key,...; the old README had
+    # "sudo dtoverlay gpio-key ..." lines, a shell command pasted in.
+    local pattern='^[[:space:]]*(sudo[[:space:]]+)?dtoverlay[[:space:]]*[=[:space:]][[:space:]]*gpio-key([,[:space:]]|$)'
+    [[ $1 =~ $pattern ]]
+}
+
+# One complete marker block, BEGIN then END, or none; anything else zm
+# leaves to a person.
+check_block() {
+    local markers
+    markers=$(grep -xF -e "$BLOCK_BEGIN" -e "$BLOCK_END" -- "$CONFIG_TXT" ||
+        true)
+    if [[ -n $markers && $markers != "$BLOCK_BEGIN"$'\n'"$BLOCK_END" ]]; then
+        die "$CONFIG_TXT has a broken zeitmaschine block; fix it by hand." \
+            "Nothing was changed."
+    fi
+}
+
+# config.txt as zm wants it: every gpio-key line outside the block
+# disabled, the block in its old place or else at the end.
+config_txt_wanted() {
+    local line in_block=0 placed=0
+    while IFS= read -r line || [[ -n $line ]]; do
+        if ((in_block)); then
+            if [[ $line == "$BLOCK_END" ]]; then in_block=0; fi
+        elif [[ $line == "$BLOCK_BEGIN" ]]; then
+            in_block=1
+            placed=1
+            gpio_block
+        elif is_gpio_key_line "$line"; then
+            printf '%s%s\n' "$DISABLED" "$line"
+        else
+            printf '%s\n' "$line"
+        fi
+    done <"$CONFIG_TXT"
+    if ((!placed)); then gpio_block; fi
+}
+
+gpio_block() {
+    printf '%s\n' "$BLOCK_BEGIN"
+    render config-txt.block
+    printf '%s\n' "$BLOCK_END"
+}
+
+# The overlays of the buttons and the battery clock; the firmware reads it at the next boot.
+# The backup comes first; sync, as the boot partition is vfat and the
+# advised reboot may come as a power cut.
+edit_config_txt() {
+    local current wanted line backup
+    current=$(<"$CONFIG_TXT")
+    wanted=$(config_txt_wanted)
+    if [[ $wanted == "$current" ]]; then
+        return 0
+    fi
+    while IFS= read -r line; do
+        if [[ $line == "$DISABLED"* ]] &&
+            ! grep -qxF -- "$line" <<<"$current"; then
+            echo "zm: config.txt: disabling ${line#"$DISABLED"}"
+        fi
+    done <<<"$wanted"
+    echo "zm: config.txt: writing the gpio-key block (NEXT on GPIO" \
+        "$NEXT_GPIO)"
+    backup=$CONFIG_TXT.zm-backup-$(date +%Y%m%d-%H%M%S)
+    echo "zm: config.txt backup: $backup"
+    run_root cp -p "$CONFIG_TXT" "$backup"
+    write_file root "$CONFIG_TXT" "$wanted"
+    run_root sync -f "$CONFIG_TXT"
+}
+
+# The old player started from the desktop's autostart; renamed, never
+# deleted, so it can be restored by hand. zm mode leaves it alone.
+disable_old_autostart() {
+    local disabled=$AUTOSTART.disabled-by-zm
+    if [[ ! -e $AUTOSTART ]]; then
+        return 0
+    fi
+    if [[ -e $disabled ]]; then
+        warn "both $AUTOSTART and $disabled exist; left as they are"
+        return 0
+    fi
+    echo "zm: the old player's autostart $AUTOSTART is renamed to" \
+        "$(basename "$disabled")"
+    run_root mv "$AUTOSTART" "$disabled"
+}
+
+# The legacy import is separate (zm import-legacy); migrate imports nothing.
+make_data_dir() {
+    if [[ ! -d $DATA_DIR ]]; then
+        run_user mkdir -p "$DATA_DIR"
+    fi
+    run_user "$PY" -m zeitmaschine migrate
+}
+
+install_system_files() {
+    local unit
+    WROTE=0
+    for unit in $UNITS; do
+        put root "$unit" "$UNIT_DIR/$unit"
+    done
+    put root zeitmaschine.rules "$POLKIT_RULE"
+    put root zeitmaschine-udev.rules "$UDEV_RULE"
+    put root watchdog.conf "$WATCHDOG_CONF"
+    # Executable as it appears: a unit started in between would fail.
+    put root zeitmaschine-wlan "$WLAN_HELPER" 755
+    # zm as it is now; until the next zm install, the update unit runs
+    # this version of zm update, whatever a newer main brings.
+    copy root "$REPO/zm" "$UPDATE_HELPER" 755
+    put user zeitmaschine-starten.desktop \
+        "$ZM_HOME/Desktop/zeitmaschine-starten.desktop"
+    # The hotspot password (once), profile and DNS drop-in; the WLAN mode
+    # stays as it is.
+    run_root "$WLAN_HELPER" setup
+    if ((WROTE)); then
+        # On the card before anything else: a power cut soon after (an
+        # undervolted Pi, the advised reboot as a pull of the plug) left
+        # new files empty, and an empty unit counts as masked.
+        run_root sync
+    fi
+    if ((NO_SYSTEMD)); then
+        return 0
+    fi
+    if ((WROTE)); then
+        run_root systemctl daemon-reload
+    fi
+    for unit in $PLAYER $RECORDER $WATCHER $WEB $WLAN_BOOT $AVAHI; do
+        if ! systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+            if [[ $(systemctl is-enabled "$unit" 2>/dev/null) == masked* ]]; then
+                # Masked by an admin: enable fails and would stop the
+                # install before the boot target below.
+                warn "$unit is masked; left as it is"
+                continue
+            fi
+            run_root systemctl enable "$unit"
+        fi
+    done
+    if [[ $(systemctl get-default) != "$FESTIVAL" ]]; then
+        run_root systemctl set-default "$FESTIVAL"
+    fi
+}
+
+# --- update and rollback -----------------------------------------------
+
+require_clean_tree() {
+    if [[ -n $(git_query status --porcelain --untracked-files=no) ]]; then
+        die "the checkout $REPO has local changes (git status); commit or" \
+            "drop them first"
+    fi
+}
+
+# The web service runs once zm install set it up. A Pi installed before it
+# gets it at the next zm install, which deploy_note asks for; until then
+# update and rollback leave it out, as systemctl fails on a unit it lacks.
+web_installed() {
+    [[ -f $UNIT_DIR/$WEB ]]
+}
+
+# Before venvs/current switches: a running service would import lazily
+# from the new venv. Migrate then also runs while nothing reads the data.
+stop_services() {
+    if web_installed; then
+        run_root systemctl stop "$PLAYER" "$RECORDER" "$WEB"
+    else
+        run_root systemctl stop "$PLAYER" "$RECORDER"
+    fi
+}
+
+# The recorder and the web service always, as in both modes; the player
+# only in festival mode, where it runs. In that order, each tried even when
+# one before failed, every failure told only at the end: a recorder or web
+# that does not start must never cost the player (P1), nor leave the
+# display dark after go_back. start_services no leaves the web stopped
+# (go_back to a commit without it).
+start_services() {
+    local web=${1:-yes} failed=0
+    run_root systemctl start "$RECORDER" || failed=1
+    if systemctl is-active --quiet "$FESTIVAL"; then
+        run_root systemctl start "$PLAYER" || failed=1
+    fi
+    if [[ $web == yes ]] && web_installed; then
+        run_root systemctl start "$WEB" || failed=1
+    fi
+    return "$failed"
+}
+
+player_restarts() {
+    systemctl show -p NRestarts --value "$PLAYER"
+}
+
+# healthy SINCE COMMIT: within HEALTH_TIMEOUT_S a player of COMMIT,
+# started at or after SINCE (epoch seconds), beat twice more after the
+# first of its beats seen here, while systemd restarted it no more. The
+# player beats only after it drew a frame and while it goes on drawing; a
+# crash loop never beats twice from one start, the player before never
+# has the new COMMIT and start. Else REASON says what was missing, from
+# the last heartbeat seen.
+healthy() {
+    local since=$1 commit=$2 restarts i text ran started beats life=""
+    local first=0 seconds='^[0-9]+(\.[0-9]+)?$' count='^[0-9]+$'
+    restarts=$(player_restarts)
+    REASON="no heartbeat in $HEARTBEAT"
+    # The last poll at the end of the window, not a sleep.
+    for ((i = 0; ; i += HEALTH_POLL_S)); do
+        if ! systemctl is-active --quiet "$PLAYER"; then
+            REASON="$PLAYER is not active"
+        elif [[ -f $HEARTBEAT ]]; then
+            text=$(<"$HEARTBEAT")
+            ran=$(json_value commit "$text")
+            started=$(json_value started "$text")
+            beats=$(json_value beats "$text")
+            if [[ $ran != "$commit" ]]; then
+                REASON="the heartbeat names commit ${ran:-none} (started"
+                REASON+=" ${started:-?}), not $commit"
+            elif [[ ! $started =~ $seconds || ! $beats =~ $count ]] ||
+                ((${started%.*} < since)); then
+                REASON="the heartbeat of $commit says started ${started:-?}"
+                REASON+=", before the update began at $since"
+            elif [[ $started != "$life" ]]; then
+                life=$started
+                first=$beats
+                REASON="the heartbeat of $PLAYER did not go on"
+            elif ((beats >= first + 2)); then
+                [[ $(player_restarts) == "$restarts" ]] && return 0
+                REASON="systemd restarted $PLAYER during the check"
+                return 1
+            fi
+        fi
+        ((i < HEALTH_TIMEOUT_S)) || break
+        sleep "$HEALTH_POLL_S"
+    done
+    REASON+=" after ${HEALTH_TIMEOUT_S} s"
+    return 1
+}
+
+# web_healthy: within HEALTH_TIMEOUT_S, polled every HEALTH_POLL_S, the
+# web service answers GET WEB_HEALTH_URL. update stopped the one before,
+# so only the new one can answer. Each GET waits HEALTH_POLL_S at most,
+# so the check ends within HEALTH_TIMEOUT_S plus one poll. Else REASON
+# says what was missing, from the last poll, and after how long.
+web_healthy() {
+    local slept=0 waited answer start=$SECONDS
+    while :; do
+        if ! systemctl is-active --quiet "$WEB"; then
+            REASON="$WEB is not active"
+        elif answer=$(python3 -I -c "$WEB_HEALTH_PY" "$WEB_HEALTH_URL" \
+            "$HEALTH_POLL_S" 2>&1); then
+            return 0
+        else
+            REASON="GET $WEB_HEALTH_URL: ${answer%%$'\n'*}"
+        fi
+        # A deadline, not a count of polls: each GET may take
+        # HEALTH_POLL_S too. At least the time slept, where sleep takes
+        # none (the tests).
+        waited=$((SECONDS - start))
+        ((waited > slept)) || waited=$slept
+        # One more poll ends within HEALTH_TIMEOUT_S + HEALTH_POLL_S.
+        ((waited + HEALTH_POLL_S <= HEALTH_TIMEOUT_S)) || break
+        sleep "$HEALTH_POLL_S"
+        ((slept += HEALTH_POLL_S))
+    done
+    REASON+=" after $waited s"
+    return 1
+}
+
+# go_back COMMIT VENV [BRANCH]: the checkout at COMMIT, on BRANCH as it
+# was before the update ("-": a detached HEAD; none or main: main, reset
+# to COMMIT), current at VENV, the services restarted; no pip. Else
+# FAILED says what failed. The services stop first, so the checkout and
+# the venv change back to back: killed in between (the stop timeout),
+# the old code never meets the new venv for long, and nothing runs it. A COMMIT from before the web service has no
+# web subcommand: the web stops but does not start, or it would fail and
+# restart forever. Asked of COMMIT, not the checkout: a dry run does not
+# reset it.
+go_back() {
+    local web=yes branch=${3:-$MAIN}
+    FAILED="a service did not stop"
+    stop_services || return
+    FAILED="git could not go back to $1"
+    if [[ $branch == "$MAIN" ]]; then
+        FAILED="git reset --keep $1 failed"
+        run_user git -C "$REPO" reset --keep "$1" || return
+    elif [[ $branch != - &&
+        $(git_query rev-parse -q --verify "refs/heads/$branch" || true) == "$1" ]]; then
+        run_user git -C "$REPO" checkout --quiet "$branch" || return
+    else
+        # A branch that moved meanwhile stays as it is.
+        run_user git -C "$REPO" checkout --quiet --detach "$1" || return
+    fi
+    FAILED="$VENV could not be switched to $2"
+    switch_venv "$2" || return
+    FAILED="a service did not start"
+    git_query cat-file -e "$1:deploy/$WEB" 2>/dev/null || web=no
+    start_services "$web"
+}
+
+# installed FILE: what is in FILE now, read as root if the user may not;
+# empty if it is missing. Polkit's rules folder may be mode 700, which
+# hides even whether the file is there: as root then too. Not for a file
+# plainly missing from a folder the user can search (no sudo prompt).
+installed() {
+    if [[ -r $1 ]]; then
+        cat -- "$1"
+    elif [[ -e $1 || ! -x $(dirname -- "$1") ]]; then
+        as_root cat -- "$1" 2>/dev/null || true
+    fi
+}
+
+# differs TEXT FILE: whether FILE does not hold TEXT, as put compares.
+differs() {
+    [[ $1 != "$(installed "$2")" ]]
+}
+
+# install_due: whether what zm install would write now (deploy/ rendered,
+# zm, the gpio-key block) differs from what is installed. Update and
+# rollback write none of it; this says so as long as it differs, not
+# only right after the commit that changed it. Sets INSTALL_NEEDED and
+# REBOOT_NEEDED (the block, which the firmware reads at boot) to yes or
+# no.
+install_due() {
+    local unit
+    INSTALL_NEEDED=no
+    REBOOT_NEEDED=no
+    for unit in $UNITS; do
+        if differs "$(render "$unit")" "$UNIT_DIR/$unit"; then
+            INSTALL_NEEDED=yes
+        fi
+    done
+    if differs "$(render zeitmaschine.rules)" "$POLKIT_RULE" ||
+        differs "$(render zeitmaschine-udev.rules)" "$UDEV_RULE" ||
+        differs "$(render watchdog.conf)" "$WATCHDOG_CONF" ||
+        differs "$(render zeitmaschine-wlan)" "$WLAN_HELPER" ||
+        differs "$(<"$REPO/zm")" "$UPDATE_HELPER" ||
+        differs "$(render zeitmaschine-starten.desktop)" \
+            "$ZM_HOME/Desktop/zeitmaschine-starten.desktop"; then
+        INSTALL_NEEDED=yes
+    fi
+    if [[ -f $CONFIG_TXT ]] && differs "$(config_txt_wanted)" "$CONFIG_TXT"
+    then
+        INSTALL_NEEDED=yes
+        REBOOT_NEEDED=yes
+    fi
+    return 0
+}
+
+# deploy_note: after update and rollback, which leave the installed units
+# and config.txt as they are, whether zm install is due (install_due).
+deploy_note() {
+    install_due
+    install_note
+}
+
+# install_note: what install_due found, told.
+install_note() {
+    local reboot=""
+    if [[ $INSTALL_NEEDED == no ]]; then
+        return 0
+    fi
+    if [[ $REBOOT_NEEDED == yes ]]; then
+        reboot=", then sudo reboot for the new gpio-key block"
+    fi
+    echo "zm: deploy/ or zm differ from what zm install wrote: run" \
+        "./zm install again$reboot"
+}
+
+# json_string TEXT: TEXT as a JSON string on one line.
+json_string() {
+    local text=$1
+    text=${text//\\/\\\\}
+    text=${text//\"/\\\"}
+    text=${text//[$'\n\r\t']/ }
+    printf '"%s"' "$text"
+}
+
+# report_update STATE [KEY=VALUE...]: zm update's state for the player's
+# service screen, which polls it (player/service.py, update_line): a flat
+# JSON object of strings in UPDATE_STATUS, replaced whole through a
+# rename, with this boot's id and seconds since it (the Pi has no clock
+# that survives a power cut, NTP may set it later) and who started it (ZM_UPDATE_BY, set by the update unit). STATE
+# is running (step fetch, install, restart or check), or what it came
+# to: current, done, refused or failed, each with a code. Nothing in a
+# dry run or without the data dir; a file that cannot be written only
+# warns: the screen is told, the update goes on.
+#
+# UPDATE_OPEN is set from the first running state until the last state:
+# zm stopping in between is what update_exit catches.
+report_update() {
+    local json pair boot="" uptime=""
+    if [[ $1 == running ]]; then UPDATE_OPEN=1; else UPDATE_OPEN=""; fi
+    if ((DRY_RUN)) || [[ ! -d $DATA_DIR ]]; then
+        return 0
+    fi
+    json="{\"state\": $(json_string "$1")"
+    shift
+    for pair in "$@"; do
+        json+=", $(json_string "${pair%%=*}"): $(json_string "${pair#*=}")"
+    done
+    boot=$(cat "$BOOT_ID" 2>/dev/null || true)
+    if [[ -r $UPTIME ]]; then read -r uptime _ <"$UPTIME" || true; fi
+    json+=", \"boot\": $(json_string "$boot")"
+    json+=", \"uptime\": $(json_string "$uptime")"
+    if [[ -n ${ZM_UPDATE_BY:-} ]]; then
+        json+=", \"by\": $(json_string "$ZM_UPDATE_BY")"
+    fi
+    json+="}"
+    printf '%s\n' "$json" | as_user tee "$UPDATE_STATUS.zm-new" >/dev/null &&
+        as_user mv "$UPDATE_STATUS.zm-new" "$UPDATE_STATUS" ||
+        warn "could not write $UPDATE_STATUS"
+}
+
+# refuse_update CODE REASON...: an update that changed nothing, told to
+# the screen and as zm's error. CODE: dirty, desktop, install, fetch,
+# lost, lock or git.
+refuse_update() {
+    local code=$1
+    shift
+    report_update refused "code=$code" "reason=$*"
+    die "$*"
+}
+
+# fail_update CODE REASON: an update that failed after it began to change
+# the Pi; going back (UPDATE_BACK) if it stopped the services or moved
+# the checkout. CODE: pip, stop, checkout, venv, migrate, start, player,
+# web or interrupted.
+fail_update() {
+    local code=$1 reason=$2 old back
+    if [[ -z $UPDATE_BACK ]]; then
+        report_update failed "code=$code" "reason=$reason" back=unchanged
+        die "update failed: $reason. Nothing was changed."
+    fi
+    read -r old back <<<"$UPDATE_BACK"
+    # Data migrations stay: the version before reads them
+    # (docs/data-format.md).
+    echo "zm: update failed: $reason; going back to $old" >&2
+    # UPDATE_BACK stays until go_back is through: zm stopped during it
+    # (update_exit) runs it once more, which it bears.
+    # shellcheck disable=SC2086 # VENV BRANCH
+    if ! go_back "$old" $back; then
+        report_update failed "code=$code" "reason=$reason" \
+            "commit=$(short "$old")" back=no "failed=$FAILED"
+        die "update failed: $reason. Going back to $old failed too: $FAILED"
+    fi
+    UPDATE_BACK=""
+    report_update failed "code=$code" "reason=$reason" \
+        "commit=$(short "$old")" back=yes
+    die "update failed: $reason. Rolled back to $old."
+}
+
+# On any exit while the update is open: a signal (systemd stopping the
+# unit at a reboot or shutdown) or a command that failed under set -e.
+# Goes back as fail_update does, so the next boot never finds new code
+# on the old venv or stopped services.
+update_exit() {
+    local status=$?
+    # A second signal (systemd sends TERM to the whole unit, Ctrl-C twice)
+    # must not cut going back short.
+    trap '' TERM INT HUP
+    if ((DRY_RUN)) || [[ -z $UPDATE_OPEN ]]; then
+        return 0
+    fi
+    # A die in here exits once more; the trap must not run again.
+    trap - EXIT
+    fail_update interrupted "zm update stopped halfway (exit $status)" ||
+        true
+}
+
+# take_lock: one zm update or rollback at a time, by hand or from the
+# update unit; flock(1) on ZM_LOCK until zm exits. Read-only, so root and
+# the user share the file. Not in a dry run.
+take_lock() {
+    if ((DRY_RUN)); then
+        return 0
+    fi
+    if [[ ! -e $ZM_LOCK ]]; then
+        as_user touch "$ZM_LOCK"
+    fi
+    exec 9<"$ZM_LOCK"
+    flock -n 9
+}
+
+short() {
+    echo "${1:0:7}"
+}
+
+# fetch_main: origin's main in ORIGIN_MAIN. A dry run fetches nothing.
+fetch_main() {
+    local git_error
+    if ((DRY_RUN)); then
+        # shellcheck disable=SC2086 # one word per option
+        run_user git -C "$REPO" $GIT_FETCH_OPTIONS fetch --quiet origin \
+            "+refs/heads/$MAIN:$ORIGIN_MAIN"
+        return 0
+    fi
+    # git's first line: no internet (hotspot mode), no such remote.
+    # shellcheck disable=SC2086 # one word per option
+    git_error=$(as_user git -C "$REPO" $GIT_FETCH_OPTIONS fetch --quiet \
+        origin "+refs/heads/$MAIN:$ORIGIN_MAIN" 2>&1 >/dev/null) ||
+        refuse_update fetch "could not fetch $MAIN from origin:" \
+            "${git_error%%$'\n'*}"
+}
+
+# check_lost: refuses where switching to main would drop commits: of a
+# detached HEAD, or of main, that no other branch and no remote has.
+check_lost() {
+    local tips=HEAD lost
+    if git_query rev-parse -q --verify "refs/heads/$MAIN" >/dev/null; then
+        tips+=" refs/heads/$MAIN"
+    fi
+    # shellcheck disable=SC2086 # one word per tip
+    lost=$(git_query rev-list -n 1 $tips --not "--exclude=$MAIN" \
+        --branches --remotes) ||
+        refuse_update git "git rev-list failed in $REPO"
+    if [[ -n $lost ]]; then
+        refuse_update lost "commit $(short "$lost") is on no other branch" \
+            "nor on origin; zm update would drop it (git branch NAME" \
+            "$(short "$lost") keeps it)"
+    fi
+}
+
+# switch_to_main: the checkout on the branch main at origin's main, from
+# whatever branch or commit it was on; check_lost first. Else REASON.
+switch_to_main() {
+    local git_error
+    if ((DRY_RUN)); then
+        run_user git -C "$REPO" checkout --quiet -B "$MAIN" "$ORIGIN_MAIN"
+        return 0
+    fi
+    # git's first line: an untracked file in the way, say.
+    git_error=$(as_user git -C "$REPO" checkout --quiet -B "$MAIN" \
+        "$ORIGIN_MAIN" 2>&1 >/dev/null) && return 0
+    REASON="git checkout -B $MAIN $ORIGIN_MAIN failed: ${git_error%%$'\n'*}"
+    return 1
+}
+
+# The order keeps the Pi whole wherever it stops: the checkout moves only
+# while the services are stopped and the new venv is built, PREVIOUS
+# comes before anything changes, and from the stop on every way out goes
+# back (fail_update, update_exit). A power cut in the few seconds from the
+# checkout to the switch of current is what is left.
+cmd_update() {
+    local old new branch venv before since lock_file
+    (($# == 0)) || die "zm update takes no arguments"
+    # Not reported: the screen shows the one that runs.
+    take_lock || die "another zm update or rollback is running"
+    UPDATE_OPEN="" UPDATE_BACK=""
+    trap update_exit EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
+    report_update running step=fetch
+    if [[ -n $(git_query status --porcelain --untracked-files=no) ]]; then
+        refuse_update dirty "the checkout $REPO has local changes (git" \
+            "status); commit or drop them first"
+    fi
+    # The health check needs the player running.
+    if ! systemctl is-active --quiet "$FESTIVAL"; then
+        refuse_update desktop "the player is not running (desktop mode?);" \
+            "switch back to festival mode first, zm update checks the player"
+    fi
+    before=$(readlink "$VENV") ||
+        refuse_update install "no $VENV; run ./zm install first"
+    old=$(git_query rev-parse HEAD)
+    branch=$(git_query symbolic-ref -q --short HEAD || echo -)
+    fetch_main
+    # A dry run: as far as fetched.
+    new=$(git_query rev-parse -q --verify "$ORIGIN_MAIN") ||
+        refuse_update git "no $ORIGIN_MAIN fetched yet; run zm update" \
+            "without --dry-run"
+    if ((!DRY_RUN)); then check_lost; fi
+    if ! git_query cat-file -e "$new:requirements.lock" 2>/dev/null; then
+        refuse_update lock "origin's $MAIN ($(short "$new")) has no" \
+            "requirements.lock"
+    fi
+    if [[ $new == "$old" ]]; then
+        # The same code, so nothing to restart; the branch is main then.
+        if [[ $branch != "$MAIN" ]] && ! switch_to_main; then
+            refuse_update git "$REASON"
+        fi
+        install_due
+        report_update current "commit=$(short "$new")" \
+            "install=$INSTALL_NEEDED"
+        echo "zm: already up to date ($old)"
+        return 0
+    fi
+    write_file user "$PREVIOUS" "$old $new $before $branch"
+    if ((!DRY_RUN)); then echo "zm: updating $old -> $new"; fi
+    report_update running step=install "commit=$(short "$new")"
+    # The new venv from the new lock while the old code still runs.
+    lock_file=$VENVS/.requirements.lock.zm-new
+    if ((DRY_RUN)); then
+        venv=$(git_query show "$new:requirements.lock" | venv_of)
+    else
+        git_query show "$new:requirements.lock" |
+            as_user tee "$lock_file" >/dev/null
+        venv=$(venv_of <"$lock_file")
+    fi
+    if ! build_venv "$venv" "$lock_file"; then
+        run_user rm -f "$lock_file"
+        fail_update pip "pip could not install requirements.lock of $new"
+    fi
+    run_user rm -f "$lock_file"
+    since=$(date +%s)
+    report_update running step=restart "commit=$(short "$new")"
+    UPDATE_BACK="$old $before $branch"
+    stop_services || fail_update stop "a service did not stop"
+    switch_to_main || fail_update checkout "$REASON"
+    switch_venv "$venv" ||
+        fail_update venv "$VENV could not be switched to $venv"
+    run_user "$PY" -m zeitmaschine migrate ||
+        fail_update migrate "migrate failed"
+    start_services || fail_update start "a service did not start"
+    if ((DRY_RUN)); then
+        echo "+ check: a player of $new beats on within ${HEALTH_TIMEOUT_S} s"
+        if web_installed; then
+            echo "+ check: the web service answers GET $WEB_HEALTH_URL" \
+                "within ${HEALTH_TIMEOUT_S} s"
+        fi
+    else
+        report_update running step=check "commit=$(short "$new")"
+        healthy "$since" "$new" || fail_update player "$REASON"
+        if web_installed; then
+            web_healthy || fail_update web "$REASON"
+        fi
+    fi
+    # Until done is reported, zm stopping still goes back (update_exit).
+    install_due
+    report_update done "commit=$(short "$new")" "install=$INSTALL_NEEDED"
+    UPDATE_BACK=""
+    if ((!DRY_RUN)); then
+        if web_installed; then
+            echo "zm: updated to $new, the player and the web service run"
+        else
+            echo "zm: updated to $new, the player runs"
+            warn "no $WEB yet; ./zm install sets up the web interface"
+        fi
+    fi
+    install_note
+}
+
+# The code and its venv only: config.txt stays, as buttons that stop
+# working after a rollback would be worse than anything it could undo.
+# Back on the branch the update came from.
+cmd_rollback() {
+    local previous reached venv branch head
+    (($# == 0)) || die "zm rollback takes no arguments"
+    [[ -f $PREVIOUS ]] || die "nothing to roll back to: no zm update yet"
+    read -r previous reached venv branch <"$PREVIOUS"
+    # zm before the venvs wrote the commit before only.
+    [[ -n $reached ]] ||
+        die "no rollback recorded by this zm version; run ./zm update first"
+    take_lock || die "another zm update or rollback is running"
+    require_clean_tree
+    head=$(git_query rev-parse HEAD)
+    # After an automatic rollback or a zm rollback.
+    [[ $head != "$previous" ]] ||
+        die "already back at $previous, the commit before the last zm" \
+            "update; nothing to roll back"
+    [[ $head == "$reached" ]] ||
+        die "HEAD is $head, not $reached that the last zm update" \
+            "reached; zm rollback would drop the commits since"
+    [[ -f $venv/$COMPLETE ]] ||
+        die "the venv $venv of $previous is gone; run git reset" \
+            "--keep $previous and ./zm install instead"
+    echo "zm: rolling back to $previous"
+    go_back "$previous" "$venv" "$branch" ||
+        die "rollback to $previous: $FAILED"
+    deploy_note
+}
+
+# --- everyday commands -------------------------------------------------
+
+mode_name() {
+    case $1 in
+        "$FESTIVAL") echo festival ;;
+        "$DESKTOP") echo desktop ;;
+        *) echo "$1" ;;
+    esac
+}
+
+cmd_status() {
+    local unit now=other status_file=$DATA_DIR/recorder-status.json
+    local avail="" state="" capture="" text
+    echo "version: $(git_query describe --always --dirty)"
+    echo "origin:  $(git_query remote get-url origin 2>/dev/null ||
+        echo none), branch $(git_query rev-parse --abbrev-ref HEAD)," \
+        "upstream $(git_query rev-parse --abbrev-ref '@{u}' 2>/dev/null ||
+            echo none)"
+    if systemctl is-active --quiet "$FESTIVAL"; then now=festival; fi
+    if systemctl is-active --quiet "$DESKTOP"; then now=desktop; fi
+    echo "mode:    $now now, $(mode_name "$(systemctl get-default)") at boot"
+    wlan_line
+    for unit in $PLAYER $RECORDER $WATCHER $WEB; do
+        printf '%-30s %s\n' "$unit" "$(systemctl is-active "$unit" || true)"
+    done
+    if [[ -f $status_file ]]; then
+        text=$(<"$status_file")
+        state=$(json_value state "$text")
+        capture=$(json_value last_capture_wall "$text")
+        echo "recorder: ${state:-?}, last capture ${capture:-none}"
+    else
+        echo "recorder: no $status_file yet"
+    fi
+    if [[ -d $DATA_DIR ]]; then
+        read -r _ _ _ avail _ <<<"$(df -Pk "$DATA_DIR" | tail -n 1)"
+        echo "free:    $((avail / 1024)) MB in $DATA_DIR"
+    fi
+}
+
+# json_value KEY JSON: a string or number value of the flat JSON objects
+# the recorder and the player write, empty for null.
+json_value() {
+    local pattern="\"$1\":[[:space:]]*(\"([^\"]*)\"|([0-9.]+))"
+    if [[ $2 =~ $pattern ]]; then
+        echo "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+    fi
+}
+
+cmd_logs() {
+    run journalctl -u "$PLAYER" -u "$RECORDER" -u "$WATCHER" -u "$WEB" \
+        -u 'zeitmaschine-wlan@*' -u "$WLAN_BOOT" -u "$WLAN_JOIN" "$@"
+}
+
+# The permanent switch; it also switches now.
+cmd_mode() {
+    local target
+    case ${1:-} in
+        festival) target=$FESTIVAL ;;
+        desktop) target=$DESKTOP ;;
+        *) die "usage: zm mode festival|desktop" ;;
+    esac
+    if [[ $(systemctl get-default) != "$target" ]]; then
+        run_root systemctl set-default "$target"
+    fi
+    if ! systemctl is-active --quiet "$target"; then
+        run_root systemctl isolate "$target"
+    fi
+}
+
+# The WLAN mode now and at the next boot, network name and address (E8),
+# and why a hotspot that came up by itself at boot did; never the hotspot
+# password, which only the service mode shows.
+wlan_line() {
+    local text line uuid="" address="" ssid="" now=client boot=client
+    local why=""
+    if ! text=$(nmcli -t -f GENERAL.CON-UUID,IP4.ADDRESS device show wlan0 \
+        2>&1); then
+        echo "wlan:    unknown: ${text%%$'\n'*}"
+        return 0
+    fi
+    while IFS= read -r line; do
+        case $line in
+            GENERAL.CON-UUID:*) uuid=${line#*:} ;;
+            'IP4.ADDRESS[1]:'*) address=${line#*:} ;;
+        esac
+    done <<<"$text"
+    if [[ $uuid == "$HOTSPOT_UUID" ]]; then
+        now=hotspot
+        case $(cat "$WLAN_FALLBACK" 2>/dev/null) in
+            no-network) why="; automatic: no known Wi-Fi found" ;;
+            not-connected) why="; automatic: known Wi-Fi not joined" ;;
+        esac
+    fi
+    if [[ -n $uuid && $uuid != -- ]]; then
+        ssid=$(nmcli -e no -g 802-11-wireless.ssid connection show uuid \
+            "$uuid" 2>/dev/null || true)
+    fi
+    if [[ $(LC_ALL=C nmcli -g connection.autoconnect connection show uuid \
+        "$HOTSPOT_UUID" 2>/dev/null) == yes ]]; then
+        boot=hotspot
+    fi
+    address=${address%/*}
+    echo "wlan:    $now now (${ssid:-no network}," \
+        "${address:-no address}$why), $boot at boot"
+}
+
+# Through the root unit, as the player does: a switch that cuts the SSH
+# connection over the WLAN still goes to its end.
+cmd_wlan() {
+    local action=${1:-}
+    (($# == 1)) || die "usage: zm wlan hotspot|client|status|new-password"
+    case $action in
+        status)
+            wlan_line
+            return 0
+            ;;
+        hotspot | client | new-password) ;;
+        *) die "usage: zm wlan hotspot|client|status|new-password" ;;
+    esac
+    [[ -f $UNIT_DIR/$WLAN_UNIT ]] || die "no $WLAN_UNIT; run ./zm install"
+    if ((!DRY_RUN)); then
+        echo "zm: WLAN $action; an SSH connection over the WLAN may end" \
+            "now, the switch goes on"
+    fi
+    run_root systemctl start "zeitmaschine-wlan@$action.service" ||
+        die "WLAN $action failed; ./zm logs -n 30 says why"
+    if ((!DRY_RUN)); then wlan_line; fi
+}
+
+cmd_bench() {
+    if ! systemctl is-active --quiet "$PLAYER"; then
+        run_user "$PY" -m zeitmaschine bench "$@"
+        return
+    fi
+    # The player holds the display. The recorder runs on, as P5 wants.
+    run_root systemctl stop "$PLAYER"
+    trap 'run_root systemctl start "$PLAYER"' EXIT
+    trap 'exit 130' INT TERM
+    run_user env SDL_VIDEODRIVER=kmsdrm "$PY" -m zeitmaschine bench "$@"
+}
+
+# The Python CLI as the installation's user. migrate and import-legacy
+# have a dry run of their own, which only reads.
+cmd_python() {
+    if ((DRY_RUN)) && [[ $1 == migrate || $1 == import-legacy ]]; then
+        as_user "$PY" -m zeitmaschine "$@" --dry-run
+        return
+    fi
+    run_user "$PY" -m zeitmaschine "$@"
+}
+
+main() {
+    local command=${1:-help} arg n
+    if (($#)); then shift; fi
+    for ((n = $#; n > 0; n--)); do
+        arg=$1
+        shift
+        case $arg in
+            --dry-run) DRY_RUN=1 ;;
+            --no-systemd)
+                [[ $command == install ]] ||
+                    die "--no-systemd is for zm install only"
+                NO_SYSTEMD=1
+                ;;
+            *) set -- "$@" "$arg" ;;
+        esac
+    done
+    set_user
+    case $command in
+        install) cmd_install "$@" ;;
+        update) cmd_update "$@" ;;
+        rollback) cmd_rollback "$@" ;;
+        status) cmd_status "$@" ;;
+        logs) cmd_logs "$@" ;;
+        mode) cmd_mode "$@" ;;
+        wlan) cmd_wlan "$@" ;;
+        bench) cmd_bench "$@" ;;
+        scene | migrate | import-legacy) cmd_python "$command" "$@" ;;
+        help | -h | --help) usage ;;
+        *)
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+# On one line: git may replace this file while it runs (update, rollback).
+main "$@"; exit

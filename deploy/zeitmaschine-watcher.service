@@ -1,0 +1,19 @@
+# Rendered by zm install from deploy/zeitmaschine-watcher.service.
+[Unit]
+Description=Zeitmaschine: back from the desktop with |< and >| held (E7)
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=input
+WorkingDirectory=@HOME@
+ExecStart=@VENV@/bin/python -m zeitmaschine watch-desktop --data-dir @DATA_DIR@
+# Without it the buttons would type into the desktop's windows.
+Restart=always
+RestartSec=2
+# No evdev (watcher.NO_EVDEV_EXIT): restarting cannot help.
+RestartPreventExitStatus=3
+
+[Install]
+# Only while the desktop runs.
+WantedBy=graphical.target

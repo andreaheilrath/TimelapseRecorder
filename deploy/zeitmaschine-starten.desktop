@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Zeitmaschine starten
+Comment=Beendet den Desktop und startet die Zeitmaschine
+Exec=systemctl start zeitmaschine-festival.service
+Icon=media-playback-start
+Terminal=false

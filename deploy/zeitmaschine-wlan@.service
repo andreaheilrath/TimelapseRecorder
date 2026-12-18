@@ -1,0 +1,13 @@
+# Rendered by zm install from deploy/zeitmaschine-wlan@.service.
+# zm wlan and the player start its instances hotspot, client and
+# new-password (spec E8); the polkit rule allows exactly these three. As a
+# unit, a switch goes on when it cuts the SSH connection that asked for it.
+[Unit]
+Description=Zeitmaschine: WLAN %i (E8)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/zeitmaschine-wlan %i
+# nmcli waits up to 15 s for the hotspot; a oneshot unit would wait
+# forever, the player's systemctl waits 30 s.
+TimeoutStartSec=25

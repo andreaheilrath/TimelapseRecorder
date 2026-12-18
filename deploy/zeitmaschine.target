@@ -1,0 +1,8 @@
+# Rendered by zm install from deploy/zeitmaschine.target.
+# Festival mode: the system without a desktop, plus the player. The
+# default boot target unless `zm mode desktop` chose graphical.target.
+[Unit]
+Description=Zeitmaschine festival mode: the player, no desktop
+Requires=multi-user.target
+After=multi-user.target
+AllowIsolate=yes

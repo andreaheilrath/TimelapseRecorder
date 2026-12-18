@@ -1,0 +1,39 @@
+// Rendered by zm install from deploy/zeitmaschine.rules.
+// The Zeitmaschine's user may switch between the player and the desktop
+// for this boot (spec E7), switch the WLAN mode, renew the hotspot
+// password and join a new WLAN (E8), update to origin's main (zeitmaschine-update.service),
+// restart and power off (E6); nothing else. No sudoers
+// entry is needed. The web service asks for restart and power off too
+// (its System page runs systemctl reboot|poweroff, web/system.py); it
+// runs as this user, so nothing below names it.
+polkit.addRule(function (action, subject) {
+    if (subject.user !== "@USER@") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var units = [
+        "zeitmaschine-desktop.service",
+        "zeitmaschine-festival.service",
+        "zeitmaschine-wlan@hotspot.service",
+        "zeitmaschine-wlan@client.service",
+        "zeitmaschine-wlan@new-password.service",
+        "zeitmaschine-wlan-join.service",
+        "zeitmaschine-update.service"
+    ];
+    // systemd asks with the same action and verb for StartTransientUnit,
+    // but refuses a transient unit whose name has a fragment file, as
+    // these have (the template): the exact names stay safe.
+    if (action.id === "org.freedesktop.systemd1.manage-units"
+            && action.lookup("verb") === "start"
+            && units.indexOf(action.lookup("unit")) >= 0) {
+        return polkit.Result.YES;
+    }
+    // The -multiple-sessions ones apply while someone else is logged in,
+    // e.g. by ssh.
+    if (action.id === "org.freedesktop.login1.power-off"
+            || action.id === "org.freedesktop.login1.power-off-multiple-sessions"
+            || action.id === "org.freedesktop.login1.reboot"
+            || action.id === "org.freedesktop.login1.reboot-multiple-sessions") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

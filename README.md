@@ -1,131 +1,153 @@
-# Time Lapse Recorder
+# Zeitmaschine
 
-This code provides a framework for recording and displaying a timelapse for windows or unix systems (including Raspberry PI).
+A timelapse installation for festivals. A camera takes a picture every few
+seconds, a display shows the recordings, and visitors turn time forward and
+back with five arcade buttons. Runs on a Raspberry Pi 4.
 
-## Architecture
+![](imgs/Zeitmaschine_Render.png)
 
-- `timelapse.py`: Main entry point and control loop. Handles config loading, key handling, capture scheduling, and module coordination.
-- `modules/camera_capture.py`: Camera setup and image capture. Writes frames with embedded timestamp pixels.
-- `modules/project_manager.py`: Project discovery/setup and per-project metadata (frame indices and inferred frame delta).
-- `modules/ui_display.py`: Playback and UI rendering. Displays frames at fixed render FPS and maps playback speed to frame stepping.
-- `modules/program_state.py`: Shared runtime state passed between modules.
-- `reduce_project_frames.py`: Utility CLI to thin out frames in a project and reindex files (`image_0.jpg`, `image_1.jpg`, ...).
+## Hardware
 
-Data flow (runtime): `CameraCapture` writes frames -> `ProjectManager` provides project/frame metadata -> `UIDisplay` reads frames for playback, all coordinated by `TimeLapse`.
+- Raspberry Pi 4 with SD card, micro-HDMI-to-HDMI cable and power supply
+- USB camera with OV2710 (2 MP), e.g.
+  [Heaveant USB camera module](https://www.amazon.de/Heaveant-Kameramodul-USB-Kameramodul-Weitwinkelobjektiv-OV2710-Chip/dp/B08N1L3P3X)
+- Light and holder for the camera, e.g.
+  [LogiLink AA0150 LED ring light](https://www.amazon.de/LogiLink-AA0150-Smartphone-3-Farbmodi-professionelle-Schwarz/dp/B09993B2PS)
+- Five arcade buttons, e.g.
+  [Arcade Button 44 mm](https://www.berrybase.de/arcade-button-44mm-beleuchtet-led-12v-dc)
 
-## How To Use
+3D model of the build: [hardware/Zeitmaschine.f3d](hardware/Zeitmaschine.f3d),
+camera holder: [hardware/Kamerahaltung.stl](hardware/Kamerahaltung.stl).
 
-1. Create a new project folder inside `projects`.
-   - The folder name is your project name.
-   - Example:
+Plug the **camera** into a USB 2.0 port (black), not USB 3.0 (blue).
+
+### Wiring the buttons
+
+Each button sits between a GPIO pin and GND. No resistors needed, the Pi
+switches on the pull-up itself.
+
+| Button | Function | GPIO | Keyboard key |
+| --- | --- | --- | --- |
+| ◀◀ | time back | 2 | a |
+| ▶/❚❚ | play/pause | 3 | s |
+| ▶▶ | time forward | 4 | d |
+| \|◀ | previous scene | 17 | q |
+| ▶\| | next scene | 18 | e |
+
+![](imgs/GPIO-Pinout-Diagram.png)
+
+`./zm install` writes the pins into `/boot/firmware/config.txt` itself. If
+▶| does not respond, the button may be on GPIO 27: set `NEXT_GPIO=27` at
+the top of `zm` and run `./zm install` again.
+
+### Wiring the clock (optional)
+
+With a DS3231 module the Pi knows the time after a power cut, without
+internet. No button has to move. Connect it while the Pi has no power:
+
+| Clock | Cable | Pi |
+| --- | --- | --- |
+| VCC | red | pin 17 (3.3 V, not 5 V) |
+| SDA | black | pin 16 (GPIO 23) |
+| SCL | brown | pin 18 (GPIO 24) |
+| GND | white | pin 20 |
+
+Do not use the small module that plugs straight onto the header: it covers
+the buttons' pins 2, 3 and 4. `./zm install` and a reboot set the clock
+up; the first phone that opens the web interface, or the internet, sets
+its time.
+
+What the buttons do in detail: [docs/interaction.md](docs/interaction.md).
+
+## Setup
+
+Needs Raspberry Pi OS **Trixie, 64-bit** on a fresh SD card.
+
+1. Flash the card on the Mac with **Raspberry Pi Imager**:
+   - Device: Raspberry Pi 4
+   - OS: Raspberry Pi OS (64-bit), desktop version, Trixie
+   - Settings: user `xstage`, hostname `zeitmaschine`, Wi-Fi,
+     time zone `Europe/Berlin`, SSH on
+2. Put the card in the Pi, boot it, log in over SSH and install (needs
+   internet):
    ```bash
-   mkdir -p projects/my_new_project
-   ```
-   - If `capture` is enabled, the recorder will use an empty project folder for new captures.
-
-2. Set the timelapse interval in `config.json`.
-   - Parameter: `capture_interval` (seconds between two captured frames).
-   - Example:
-   ```json
-   "capture_interval": 30
+   ssh xstage@zeitmaschine.local
+   sudo apt update && sudo apt install -y git
+   git clone https://github.com/andreaheilrath/TimelapseRecorder.git ~/TimelapseRecorder
+   cd ~/TimelapseRecorder
+   ./zm install
+   sudo reboot
    ```
 
-3. Start the recorder.
-   ```bash
-   python3 timelapse.py
-   ```
+After the reboot the Zeitmaschine runs full screen. Everything else goes
+through the service mode and the web interface.
 
-### Capture Interval Recommendations
+## Service mode
 
-- Fast motion (people, busy workshop, clouds in wind): `8-15` seconds
-- Medium motion (normal room activity, plants during daytime): `15-60` seconds
-- Slow motion (plant growth, construction progress): `60-300` seconds
-- Very slow / long-term projects (days to weeks): `300-1800+` seconds
+**Hold |◀ and ▶| together for 5 s.** At once a ring appears with
+„Servicemodus – weiter halten“ (keep holding), and below it a large hint
+that the ring can be turned off for a festival in the web interface under
+System → Player. Do that before a festival, so visitors watching don't
+learn the way in: the menu then opens after the same 5 s, with nothing
+shown before.
 
+The top shows the status: version, free space, Wi-Fi and address,
+recorder, last capture, last error and last action, and the time while
+it is unconfirmed. Below is the menu:
 
-## Materials
+- ◀◀ / ▶▶ select, ▶/❚❚ opens
+- |◀ or ▶| closes, as do 2 min without input
+- in the submenu |◀ or ▶| go back to the menu
 
-* Rapsberry Pi 4 (with SD Card, microHDMI to HDMI Cable and Power Supply)
-* OV2710 2MP USB Camera, e.g. [Heaveant USB-Kameramodul](https://www.amazon.de/Heaveant-Kameramodul-USB-Kameramodul-Weitwinkelobjektiv-OV2710-Chip/dp/B08N1L3P3X)
-* Light and Holder for the Camera, e.g. [LogiLink AA0150 - LED Ring Light](https://www.amazon.de/LogiLink-AA0150-Smartphone-3-Farbmodi-professionelle-Schwarz/dp/B09993B2PS)
-* Arcade Buttons, e.g. [Arcade Buttons, 44mm](https://www.berrybase.de/arcade-button-44mm-beleuchtet-led-12v-dc)
-* more Buttons (optional)
+| Entry | What it does |
+| --- | --- |
+| Kamera ausrichten | camera image full screen, refreshed about once a second |
+| WLAN & Weboberfläche | opens a submenu with the entries below and „Zurück“ |
+| → Adresse & QR-Codes | network name, address, QR code to the web interface; on the hotspot also password and a QR code to join, and whether it came on by itself at boot |
+| → Zum Hotspot wechseln / Zum bekannten WLAN wechseln | switches between the Pi's own Wi-Fi „Zeitmaschine“ and the known networks; the entry says which way |
+| → Hotspot-WLAN-Passwort neu | new hotspot password; shown only while the hotspot runs |
+| Tastentest | shows every button pressed |
+| Neue Live-Szene | starts a new recording right away |
+| Update | updates to the newest `main` from GitHub, as `./zm update`; needs internet, recording pauses briefly, rolls back by itself if the new version does not run |
+| Pi neu starten, Herunterfahren | reboot, shut down |
+| Desktop | switches to the desktop (back: hold 5 s again) |
 
-A 3D model of the setup can be found [here](/hardware/Zeitmaschine.f3d)
-![](/imgs/Zeitmaschine_Render.png)
+Actions ask first; „Abbrechen“ (cancel) is preselected.
 
+## Web interface
 
-## Install Python and its libraries
+Open `http://<host name>.local/` in the phone's browser, e.g.
+`http://zeitmaschine.local/`: the same link on the hotspot and on any
+other Wi-Fi. The service mode shows it under „WLAN & Weboberfläche“ → „Adresse & QR-Codes“, as text and as the
+QR code „Webinterface öffnen“, with the IP address below for a phone that
+cannot resolve the name.
 
-Install OpenCV [The Raspberry PI Guide](https://raspberrypi-guide.github.io/programming/install-opencv)
-```
-sudo apt-get update
-sudo apt-get install python3-opencv
-```
+Without another Wi-Fi: choose „WLAN & Weboberfläche“ → „Zum Hotspot wechseln“ in the service mode and
+scan the QR code „WLAN verbinden“ with the phone, then the QR code
+„Webinterface öffnen“, or open `http://<host name>.local/`. A Pi that
+boots where it cannot join a known Wi-Fi opens the hotspot by itself
+after 18–60 s, for that boot only
+([operations.md](docs/operations.md#wi-fi-and-hotspot)).
 
-## Using USB Camera on Raspberry PI
+There you can start, pause and stop the recording, sort and name scenes,
+aim the camera and turn its picture upright, turn the picture on a screen
+mounted upright or upside down, set the overlay, and reboot or shut down
+the Pi.
 
-v4l2-ctl is a command-line tool for controlling video devices on Linux systems. 
+**A new Wi-Fi without keyboard:** on the hotspot, the System page's
+„WLAN wechseln“ takes a Wi-Fi's name and password from the phone and
+switches the Pi to it. If that fails (wrong password, Wi-Fi not there),
+the hotspot is back after about a minute and the page says why
+([operations.md](docs/operations.md#wi-fi-and-hotspot)).
 
-To check the available resolutions, use the following console command:
-```v4l2-ctl -V```
+**No login:** anyone on the same Wi-Fi can control everything. On the
+hotspot, only the Wi-Fi password protects it.
 
-USB cameras may be tricky on the PI in combination with opencv.
-**IMPORTANT: MAKE SURE THE CAMERA IS PLUGGED INTO AN USB 2.0 PORT. USING USB 3.0. WILL THROW AN ERROR!**
+## More
 
-Since USB 2.0 is not capable to transfer uncompressed images of high resolution, MJPG encoding has to be used. This happens in the python code during the setup of the opencv capture:
-```self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'))``` 
-
-
-## GPIO Buttons as Keyboard
-
-It is possible to link gpio inputs to keyboard strokes. This can be realized using the [device tree](https://en.wikipedia.org/wiki/Devicetree).
-I learned about this through the [Blogpost by Martin Strohmayer](https://blog.gc2.at/post/gpio-tasten/).
-
-To realize this, add these lines into the ``/boot/firmware/config.txt``.
-
-```
-sudo dtoverlay gpio-key gpio=2 keycode=30 label="a" gpio_pull=2 
-sudo dtoverlay gpio-key gpio=3 keycode=31 label="s" gpio_pull=2
-sudo dtoverlay gpio-key gpio=4 keycode=32 label="d" gpio_pull=2
-sudo dtoverlay gpio-key gpio=17 keycode=17 label="w" gpio_pull=2 
-sudo dtoverlay gpio-key gpio=27 keycode=18 label="e" gpio_pull=2
-sudo dtoverlay gpio-key gpio=22 keycode=1 label="Esc" gpio_pull=2
-sudo dtoverlay gpio-key gpio=10 keycode=408 label="reboot" gpio_pull=2
-```
-
-a / backwards / GPIO 2
-s / pause / GPIO 3
-d / forward / GPIO 4
-w / last project / GPIO 17
-e / next project / GPIO 18
-
-Ground also has to be connected to the buttons.
-
-![](/imgs/GPIO-Pinout-Diagram.png)
-
-## Autostart on Raspberry PI
-
-To start the python program automatically at the startup, I used the "Traditional System Method (All Users)" as mentioned in the forum post [STICKY: How to use Autostart - Raspberry Pi OS (Desktop)](https://forums.raspberrypi.com/viewtopic.php?t=294014)
-This method does not use an autostart file. It uses filename.desktop files instead.
-
-Raspberry Pi OS uses the ``/etc/xdg/autostart`` directory to start some background apps. 
-Go to this directory via the console 
-
-``cd /etc/xdg/autostart``
-
-and create ``timelapse.deskop`` in the ``/etc/xdg/autostart`` folder by executing
-
-``sudo geany timelapse.desktop``
-
-and fill it with the following:
-
-```
-[Desktop Entry]
-Name=timelapse
-Exec=python3 /home/xstage/TimelapseRecorder/timelapse.py
-Type=Application
-```
-
-
-**The Exec line has to be adapted, depending on the username and where the timelapse.py is located**
+- Running it over SSH (scenes, `config.toml`, desktop, Wi-Fi, update and
+  rollback, importing old pictures, troubleshooting):
+  [docs/operations.md](docs/operations.md)
+- Development on the Mac: [docs/development.md](docs/development.md)
+- First run on the Pi: [docs/pi-checklist.md](docs/pi-checklist.md)
+- How the data is stored: [docs/data-format.md](docs/data-format.md)

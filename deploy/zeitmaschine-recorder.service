@@ -1,0 +1,22 @@
+# Rendered by zm install from deploy/zeitmaschine-recorder.service.
+[Unit]
+Description=Zeitmaschine recorder
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=video
+WorkingDirectory=@HOME@
+ExecStart=@VENV@/bin/python -m zeitmaschine record --data-dir @DATA_DIR@
+Restart=always
+RestartSec=5
+# P5: the player keeps its cores and the disk. Best-effort at the lowest
+# priority, not the idle class: an idle write may wait as long as the
+# player keeps reading, and a capture must not be held up that long.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+# In both modes: it records on while the desktop runs (E7).
+WantedBy=multi-user.target

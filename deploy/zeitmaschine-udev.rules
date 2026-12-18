@@ -1,0 +1,4 @@
+# Rendered by zm install from deploy/zeitmaschine-udev.rules.
+# The web service sets the battery clock (DS3231) from the phone (L9). It
+# runs as this user and has CAP_SYS_TIME, but the device is root's alone.
+SUBSYSTEM=="rtc", KERNEL=="rtc0", OWNER="@USER@"

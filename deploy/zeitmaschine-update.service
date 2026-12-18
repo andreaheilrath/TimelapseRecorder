@@ -1,0 +1,25 @@
+# Rendered by zm install from deploy/zeitmaschine-update.service.
+# The service mode's "Update": zm update to origin's main, with its health
+# check and rollback (docs/operations.md). The player starts it, the polkit
+# rule allows exactly that; nothing enables it. Root's own copy of zm, made
+# by zm install, runs it, never the user's checkout: zm update runs git,
+# pip and the Python CLI as the user, only systemctl as root. SUDO_USER
+# tells zm whose installation it is, as sudo would; ZM_UPDATE_BY goes into
+# the update status, so the player knows the service mode asked for it.
+[Unit]
+Description=Zeitmaschine: update to origin's main
+# A switch to the desktop (systemctl isolate) would stop it halfway.
+IgnoreOnIsolate=yes
+
+[Service]
+Type=oneshot
+Environment=SUDO_USER=@USER@ ZM_REPO=@REPO@ ZM_UPDATE_BY=service-mode
+ExecStart=/usr/local/sbin/zeitmaschine-update update
+# pip on a Pi 3 may take minutes, but a step that hangs (a stalled
+# fetch) must not keep the service mode open and reboots refused for
+# ever: after 45 min systemd stops it, and zm goes back before it exits.
+TimeoutStartSec=45min
+# Stopped (a reboot, a shutdown), zm goes back: stop the services, check
+# out the old commit, switch the venv, start them again. That waits on
+# systemctl stop, so more than the default 90 s before the SIGKILL.
+TimeoutStopSec=5min

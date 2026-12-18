@@ -1,0 +1,12 @@
+# Rendered by zm install from deploy/zeitmaschine-desktop.service.
+# The player starts it (spec E7); the polkit rule allows exactly that.
+[Unit]
+Description=Zeitmaschine: the desktop until the next boot (E7)
+# The switch below must not stop this unit while it runs.
+IgnoreOnIsolate=yes
+
+[Service]
+Type=oneshot
+# Stops festival mode and with it the player. --no-block: queue the
+# switch and return, so the caller is not waiting while systemd stops it.
+ExecStart=/usr/bin/systemctl --no-block isolate graphical.target

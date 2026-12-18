@@ -3,3 +3,14 @@ log.txt
 projects*
 __pycache__
 .DS_Store
+.venv
+/venv/
+.pytest_cache
+.hypothesis
+/dist/
+/build/
+*.egg-info
+/web/node_modules/
+.idea/
+# Made by the IDE; the project locks with requirements.lock.
+uv.lock

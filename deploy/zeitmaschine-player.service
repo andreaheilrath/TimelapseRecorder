@@ -1,0 +1,28 @@
+# Rendered by zm install from deploy/zeitmaschine-player.service.
+[Unit]
+Description=Zeitmaschine player
+# One program at a time owns the display and the buttons. With an ordering
+# in either direction systemd stops the one before it starts the other
+# (systemd.unit(5)), whichever way the switch goes.
+After=display-manager.service zeitmaschine-watcher.service
+# The boot splash holds the display until Plymouth quits; started before
+# that, SDL finds no KMSDRM device ("kmsdrm not available") and the player
+# fails 2-4 times per boot (Pi 3, Trixie). getty@tty1 waits the same way.
+After=plymouth-quit.service plymouth-quit-wait.service
+# At a festival nobody restarts it by hand: never give up.
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=video render input
+WorkingDirectory=@HOME@
+# Fullscreen straight on the display, no desktop in between.
+Environment=SDL_VIDEODRIVER=kmsdrm
+# It rewrites @DATA_DIR@/player-heartbeat.json every 5 s while it draws;
+# zm update checks it.
+ExecStart=@VENV@/bin/python -m zeitmaschine play --data-dir @DATA_DIR@
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=zeitmaschine.target
